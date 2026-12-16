@@ -144,3 +144,24 @@ the session on screen. *inferred*: routine 3:57AB, called through 0:10C4, is the
 drawing code uses for "is this session displayed" (0:C049 returns early when it says no). An earlier
 model with one display memory per session was wrong: it blanked the screen whenever the
 firmware paged in another session's settings, as Port select does.
+
+## In the X frontend
+
+`xvt525 -m n` is the host side as well (`frontends/x11/mux.c`, a port of `ssumux.py`): n
+pseudo-terminals, opened before the process gives up the right to open anything. It probes
+every two seconds; until the terminal answers, session 1's program has the line to itself
+and a DC4 from the terminal is taken as a command only if `!` follows. *seen*: with
+sessions 1 and 2 on comm1, two shells, each on its own pseudo-terminal, F4 going from one
+to the other and back with each screen as it was left. Not tried: three or four sessions,
+a program ending, the terminal dropping out of the protocol.
+
+Sessions' offsets in memory hold for session 2 as for session 1 (rate limits at 24502h).
+
+Padding: OpenBSD's ksh pads its clear-screen with NULs counted from the speed of the
+pseudo-terminal, 640 at 115200. Through the credits, at 2500 characters a second, those took
+about 0.3 s (*seen*: prompt back 380 ms after ^L, against under 100 ms with one session). With
+`-m` the pseudo-terminals are therefore told 19200 at most; the prompt is then back in about
+60 ms.
+
+A session with output waiting and no credits (one the terminal never opened, as with `-m 3`
+and two sessions on comm1) must not be polled for reading: that was a busy loop.
