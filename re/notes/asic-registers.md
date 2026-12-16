@@ -510,3 +510,7 @@ The X frontend, when nothing is passing, runs the terminal ahead until its scree
 (at most 500 ms, doubling to 8 s while left alone) and sleeps until then, going back to a
 kept copy if woken sooner. Idle: 3 wakeups a second (the cursor) from 96, 0.5% of a core
 from 2.1%; with a steady cursor (DECSCUSR 2) a wakeup every 8 s.
+
+### Character sets
+See charsets.md: every character set the firmware has, the glyph of each character, and
+the Unicode mapping built from them.
