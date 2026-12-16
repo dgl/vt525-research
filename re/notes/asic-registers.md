@@ -511,6 +511,29 @@ The X frontend, when nothing is passing, runs the terminal ahead until its scree
 kept copy if woken sooner. Idle: 3 wakeups a second (the cursor) from 96, 0.5% of a core
 from 2.1%; with a steady cursor (DECSCUSR 2) a wakeup every 8 s.
 
+### Smooth scrolling: 7FCA, 7FCB, 7FCC
+*seen* by logging register writes with DECSCLM set (`CSI ? 4 h`) while lines scroll, V2.1:
+
+- For each line scrolled the firmware first shows the line table as it will be after the
+  scroll (it writes the other copy of the table and flips 7FB1 bit 1 at a vertical
+  interrupt), with 7FCA = 6Fh, 7FCB = 7FCC = 3Fh.
+- One frame later it adds the next line to come to the end of the scrolling region in
+  that table, so the region has one line more than there is room for, and writes 7FCC =
+  index of the first line of the region in the table, 7FCB = index of the last (the added
+  one), 7FCA = 21h.
+- At each following vertical interrupt it writes 7FCA = 03h, 05h ... 0Dh, and at the
+  eighth starts again with the next line. With scroll speed (DECSSCLS) 5 a line takes
+  four frames and with 9 one; no other register is written, so the speed is all in the
+  firmware.
+
+*inferred*: 7FCA bits 0-4 are a count of scanlines. The lines from 7FCC to 7FCB are drawn
+starting that many scanlines down the first of them, in the room of one line fewer, so
+that the last comes into view from the bottom; lines after the region do not move. 3Fh in
+7FCB/7FCC is no region. Bits 5-6 of 7FCA were not looked into. The standalone core draws
+it this way (`vt525_screen` gives each line the scanlines of it that show); the MAME
+driver does not yet, and there the lines below the region jump down a row during a scroll,
+as the core's did before.
+
 ### Character sets
 See charsets.md: every character set the firmware has, the glyph of each character, and
 the Unicode mapping built from them.
