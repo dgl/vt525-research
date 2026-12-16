@@ -538,7 +538,8 @@ as the core's did before.
 - A session's rate limits are in its data at +1502h (session n at linear 20000h + n x
   1800h): bits 7-6 Fkey rate limit (0 None, 1 150 cps, 2 50, 3 30), bit 3 transmit rate
   limit on. Factory value 4Ch. *seen* by changing each in Set-Up and comparing memory.
-- The X frontend sets the pseudo-terminal's speed from the UART's.
+- The X frontend reads the Fkey limit of session 1 to decide whether to hold what programs
+  write to the speed of the line, and sets the pseudo-terminal's speed from the UART's.
   OpenBSD's ksh pads its clear-screen (`clear=\E[H\E[2J$<50>` in terminfo) with NULs
   counted from the pseudo-terminal's speed: 213 of them at Linux's default of 38400, which
   a terminal at 9600 takes 0.2 s to get through. With the speeds agreeing it is the 50 ms
@@ -548,6 +549,10 @@ as the core's did before.
   sessions 1 and 2, then Session, Save settings for all. With every block valid the
   terminal starts with its window frame and status line showing, which it does not when
   the EEPROM is blank, though Set-Up shows the same settings in both cases.
+- Running the terminal ahead of real time while a key is down makes the firmware repeat
+  the key: it times auto-repeat itself. *seen*: ^L held 120 ms in ksh, with output pending
+  all the while, became 824 clear-screens for three presses; typing during a flood of output
+  gave `aaaaaaaaaabbbbbbbbbbbbcc`. The frontend keeps to real time while any key is held.
 
 ### Character sets
 See charsets.md: every character set the firmware has, the glyph of each character, and
