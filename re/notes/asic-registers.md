@@ -489,3 +489,24 @@ ncurses' vt525 entry has no colour capabilities; `frontends/x11/vt525.terminfo` 
 The same happens 0.3 s after reset (100 ms) and at the end of the self-test. A key press
 with keyclick on writes B0h then 30h 19 ms later. So bit 7 is sound on and bit 6 tells the
 bell from the click (volume, probably); the low bits and 7FB4 (pitch?) are not understood.
+
+### The firmware's waiting loops, and not running them
+With nothing to do the firmware polls. Two loops were *seen*: before anything has been
+received, 15 instructions at 0:2190-21D3 (IRAM 24h, 25h, 50h-52h and XDATA 7004h); after,
+an 88-instruction one through 0:2242...2ACF and 0:CD2E that also rewrites the page register
+(7FB6 and its copy at 7F36) with the value it has and reads Comm1's status (7FF5). Both are
+left only by an interrupt: INT0 at 72 Hz (vertical) and timer 0 at about 150 Hz when idle.
+96.6% of instructions at idle are the loop.
+
+The core does not look for these addresses. It marks a place, and when the program is back
+there with the processor's state unchanged, having changed nothing outside it and read
+nothing that changes by itself, passes over whole turns of the loop up to the next hardware
+event (`wait_loop()` in `core/vt525.c`). Runs with this on and off (`vtrun -S`) end with the
+same 2 MB of RAM, internal RAM, display and serial output in five scenarios of 40 s
+(keys, Set-Up, 132 columns, input during the self-test). Idle costs about 1 ms of host CPU
+per emulated second, from 14.
+
+The X frontend, when nothing is passing, runs the terminal ahead until its screen changes
+(at most 500 ms, doubling to 8 s while left alone) and sleeps until then, going back to a
+kept copy if woken sooner. Idle: 3 wakeups a second (the cursor) from 96, 0.5% of a core
+from 2.1%; with a steady cursor (DECSCUSR 2) a wakeup every 8 s.
