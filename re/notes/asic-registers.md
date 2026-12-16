@@ -525,6 +525,9 @@ it with `ESC ( SP @`:
   30000h, 48-95 at 30800h. A load first fills the set with a blank pattern (FCh) unless told
   to keep it (Pe = 1). One set of 94 or 96 is all there is: loading under another name
   goes to the same place.
+- After every load the firmware writes all of the screen again (5:D9D2-DA66), a quarter
+  of a second's work. The X frontend loads shapes for Unicode characters this way; how,
+  and what else was seen of DECDLD, is in charsets.md.
 - The set has a second form for 132 columns (Pss = 2, 6 pixels wide) in the same blocks,
   at the offsets the 80 column form leaves free: characters 0-31 of a block at 30h-4Fh and
   32-47 at 68h-77h. Which form is shown follows the width of the screen.

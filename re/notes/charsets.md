@@ -119,7 +119,8 @@ The sets are tried in this order:
 That is 321 characters shown exactly, besides the 191 of Latin-1. DEC Turkish, Greek, Hebrew
 and Cyrillic have no character the ISO sets lack, and are not used.
 
-Characters no set has are mapped, in this order:
+Characters no set has are shown from the soft font if they can be (next section). Failing
+that they are mapped, in this order:
 
 1. combining marks and format characters (1675) are dropped;
 2. 805 to a character a set has: box drawing of any weight or doubling to the single
@@ -137,6 +138,79 @@ Hebrew is shown in the order it is sent; the terminal's right-to-left modes are 
 *seen* in the X frontend: a line of Polish, Greek, Russian, Hebrew, French, Turkish and
 mathematical symbols sent as UTF-8 is displayed with the right glyphs, and selected with
 the mouse comes back as the same UTF-8.
+
+## Unicode by way of the soft font
+
+The terminal has one soft font (DECDLD; how the hardware shows it is in
+`asic-registers.md`). The X frontend keeps it for itself as a 96-character set named
+`SP @`, and uses it as a cache of 96 cells' worth of shapes for characters no built-in set
+has. A character in class 2 or 3 above (shown only as something like it), a wide
+character, or one not in the table at all, is sent as
+
+    ESC P 1 ; slot ; 1 ; 10 ; 1 ; 2 ; 16 ; 1 { SP @ sixels ESC \     the shape for 80 columns
+    ESC P 1 ; slot ; 1 ; 6 ; 2 ; 2 ; 16 ; 1 { SP @ sixels ESC \      and for 132
+    ESC / SP @                                                      the set as G3
+    ESC O c                                                         c = 20h + slot
+
+with the two loads left out when the slot has the shape already, and the designation when
+the character before left the set as G3. A wide character has two slots, the left and
+right halves, loaded by one sequence (`sixels ; sixels`) when they are next to each other.
+
+What the firmware was seen to do, that this depends on (V2.1, in the emulator):
+
+- Pe = 1 leaves the other characters of the set alone, and a set of 96 (Pcss = 1) has
+  slots 0-95 for codes 20h-7Fh, the first and last included.
+- A cell shows the slot's shape as it is now, not as it was when written: redefining a
+  slot changes what is on the screen. So a slot cannot be given to another character
+  while a cell on the screen uses it.
+- There are two forms of the set, 10 pixels wide and 6, and the width of the screen picks
+  which is shown. DECCOLM leaves both as they are. The firmware knows which characters
+  of each form have been loaded: with the screen at 132 columns, characters given only
+  their 10 pixel form were shown at first, but turned into the error sign (font 1 glyph
+  1Ah, an ordinary cell and no longer a soft one) when the screen was next written again
+  for a later load. Hence both loads, whatever the width is at the time. The exact rule
+  was not worked out from the code.
+- **Every load is followed by the firmware writing all of the screen again** (the loop at
+  5:D9D2-DA66, one cell command a turn), 0.25 s for a load. Twenty loads sent together
+  take 5 s to get through. A real VT525 must do the same.
+- Loads do not disturb the G3 designation. RIS (`ESC c`) forgets the set: designating
+  `SP @` afterwards does nothing, and the single shift gives a character of the set that
+  was G3 before. The terminal takes no notice of what it is sent for a second or two
+  after RIS.
+
+How slots are managed (`frontends/x11/soft.c`):
+
+- Lines (U+2500-257F), blocks and shades (U+2580-259F), Braille (U+2800-28FF) and sextants
+  (U+1FB00-1FB3B) are drawn by rule so that they meet across cells and meet the
+  terminal's own lines: its line drawing strokes are at columns 4-5 and row 8 of the
+  10x16 cell, column 2 and row 7 of the 6x16 one. Everything else is drawn by FreeType
+  from the first font fontconfig lists for "monospace" that has the character and is not
+  in colour, in a process that has no other job (pledged "stdio rpath" on OpenBSD).
+- A free slot is used if there is one. Otherwise the screen is read (cells with a soft
+  font page; slot = block x 48 + offset, offsets as in `asic-registers.md`) and a slot no
+  cell shows is taken.
+- The frontend is ahead of the terminal: a character it has sent may not be on the
+  screen yet, and a clear of the screen may not have happened yet. The core counts the
+  times the firmware is found in a waiting loop with nothing unread on any port
+  (`vt525_idles`). A slot is not taken until that count has moved since the terminal was
+  given the last use of it; and before giving up on a character for want of a slot,
+  translation stops until the count moves, then looks at the screen again. Output from
+  the program is translated 32 bytes at a time for the same reason.
+- Bytes of a load are given to the terminal as fast as it takes them, not at the speed of
+  the line, and the terminal is run 0.6 s ahead of time for each load so that the
+  redrawing is not waited for.
+- Selected text gets the character back from the slot table.
+- `ESC c`, or a device control string from the program (which may be a soft font of its
+  own), marks every slot as needing its shape sent again.
+
+*seen* in the X frontend on Linux and OpenBSD: single, heavy, double and mixed boxes join
+up; block elements, shades, Braille; check mark, star, card suits and others from DejaVu;
+Chinese characters two cells wide; the same in 132 columns; 160 different characters
+written a screen at a time, each screen right; selected text comes back as the characters
+sent. With only a colour emoji font installed, emoji are question marks.
+
+Not handled: Set-Up actions that clear the soft font (the frontend does not know), and
+36 or 48 lines a screen beyond sending shapes of the right height (not tried).
 
 ## The sets
 
