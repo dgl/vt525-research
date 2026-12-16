@@ -534,6 +534,13 @@ it this way (`vt525_screen` gives each line the scanlines of it that show); the 
 driver does not yet, and there the lines below the region jump down a row during a scroll,
 as the core's did before.
 
+### The speed of the line, as the frontend uses it
+- The X frontend sets the pseudo-terminal's speed from the UART's.
+  OpenBSD's ksh pads its clear-screen (`clear=\E[H\E[2J$<50>` in terminfo) with NULs
+  counted from the pseudo-terminal's speed: 213 of them at Linux's default of 38400, which
+  a terminal at 9600 takes 0.2 s to get through. With the speeds agreeing it is the 50 ms
+  intended.
+
 ### Character sets
 See charsets.md: every character set the firmware has, the glyph of each character, and
 the Unicode mapping built from them.
