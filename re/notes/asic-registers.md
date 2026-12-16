@@ -554,6 +554,19 @@ as the core's did before.
   all the while, became 824 clear-screens for three presses; typing during a flood of output
   gave `aaaaaaaaaabbbbbbbbbbbbcc`. The frontend keeps to real time while any key is held.
 
+### The size of a session's page
+*seen* by comparing memory after DECCOLM, DECSLPP (`CSI n t`) and DECSNLS (`CSI n * |`), V2.1,
+in a session's data (session n at linear 20000h + n x 1800h):
+
+- +08D9h: columns, 50h or 84h.
+- +0002h: bits 4-5 lines to a page (0 = 24, 1 = 36, 2 = 48, 3 = 72), with bit 3 set 25 for
+  24 and 42 for 36; bits 0-1 lines on the screen (0 = 24, 1 = 36, 2 = 48). Checked against
+  the row the terminal reports after `CSI 999;999 H`: DECSLPP 41 and 42 give 42; 52, 53, 72
+  and 144 give 72. DECSNLS alone leaves the page, and the reported row, at 24.
+
+The X frontend sets the pseudo-terminal's window size from the page, so programs get SIGWINCH
+when it changes. A real terminal on a serial line has no way to say so.
+
 ### Character sets
 See charsets.md: every character set the firmware has, the glyph of each character, and
 the Unicode mapping built from them.
