@@ -108,7 +108,11 @@ plus 40h; session ids are A-D. A literal DC4, XON or XOFF for a session is sent 
 Differences and details found:
 
 - The terminal does not answer a probe unless at least two sessions share the port. With the
-  factory port assignment the probe bytes are ignored.
+  factory port assignment DC4 and FS are ignored and the rest is text: `!@AD` on the screen
+  (*seen* in the emulator; an earlier note here said the bytes were ignored). The X frontend
+  therefore probes only while two or more sessions are on comm1, which it reads from the
+  sessions' data: +0Bh, low four bits 1 = comm1, 2 = comm2, 0 = none (11h, 12h, 10h, 10h with
+  factory settings).
 - The terminal does not send a probe by itself when the port assignment is changed; the host
   has to start. It does send `!@AD` repeatedly after it has given up on the link (seen after
   the host overran it), and then expects the whole start-up again.
