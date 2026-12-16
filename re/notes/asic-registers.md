@@ -161,7 +161,9 @@ not answer.
 Besides the plain copies (13h/03h) the mover register takes "cell" commands. They address
 display memory by context, row and column, not by linear address:
 
-- 7FB2 bits 1-2 = display context (session number & 3: session 4 -> 0); bit 3 from 2Fh.0
+- 7FB2 bits 1-2 = number of the session being worked on (& 3: session 4 -> 0). It does not
+  select a separate display memory: there is one, repainted on a session switch (see
+  `tdsmp.md`, Display). Bit 3 from 2Fh.0
   (set for 132-column erase); bit 0 set when the session is the second window (29h.1);
   high bits from table 7:1632 [E0 90 70] indexed by XDATA 08D5.
 - 7FC4 = row id (multiples of 8, 00-F0); 7FC3 = column (doubled for double-width lines).
@@ -236,7 +238,9 @@ data at 0000-0FFF or "current port" data at 1000-17FF. Without the windows the f
 initialises every session into the same bytes, no session gets a comm port (`[+0Bh] & 3`),
 and neither serial nor keyboard input is processed. With them: session 1 = Comm1,
 session 2 = Comm2, status line shows "S1=comm1 9600N81".
-MAME also uses (7FBB / 3) & 3 as the display context shown on screen.
+7FBB = 3 * session and 7FBF = 3 * session + 2: three 2K pages per session. The firmware walks
+7FBB through all sessions about every 60 ms and leaves it on another session while Port
+select edits that session's column, so it says nothing about what is on screen.
 
 ### Timer 0 input (P3.4)
 TMOD = 26h: timer 0 is an 8-bit auto-reload *counter* of external pulses on T0, reload 16h
@@ -375,3 +379,12 @@ DECCTR (`DCS 2 $ p`) rewrites entries 00-0F; DECRQTSR (`CSI 2;2 $ u`) reports th
   `mame_dump.lua`). Dumps RAM, IRAM, display cells (`cells.py DUMP.cells [-a]`), palette, PNG.
 - `re/scripts/serial_test.py SECS DUMP 'bytes or [(t, bytes), ...]' 0 [mame args]`: Comm1 on a
   socket; prints what the terminal sent back.
+
+### Dim rendition
+Cell rendition (CD) bit 7 selects the dim half of the palette: RAMDAC index = 10h + colour.
+The firmware loads entries 10-1F with darker copies of 00-0F (07 = 24/24/24, 17 = 10/10/10 of
+3F). Set-Up writes unavailable menu items with CD = 80h. *seen* on the physical VT520 (green
+screen): "ASCII emulation", "PC Keyboard language" and "Map PC keyboard to VT" are dimmer
+with an LK keyboard, the same three items MAME now dims. That the bit applies to the
+background colour as well is *inferred*. Entries 20-2F (as 10-1F) and 30-7F (all white) are
+loaded too; what selects them is unknown.

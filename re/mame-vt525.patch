@@ -687,7 +687,7 @@ index e388ecc1..75541bfe 100644
  	 40'000'000, // 40_MHz_XTAL            -
  	 40'210'000, // 40.21_MHz_XTAL         Fairlight CMI IIx
 diff --git a/src/mame/dec/vt520.cpp b/src/mame/dec/vt520.cpp
-index 22f04488..4d15a8cd 100644
+index 22f04488..2e9c2ee9 100644
 --- a/src/mame/dec/vt520.cpp
 +++ b/src/mame/dec/vt520.cpp
 @@ -12,10 +12,132 @@
@@ -841,7 +841,7 @@ index 22f04488..4d15a8cd 100644
 +		m_kbdc(*this, "kbd"),
 +		m_screen(*this, "screen"),
 +		m_ram(*this, "ram", 0x200000, ENDIANNESS_LITTLE),
-+		m_cells(*this, "cells", 4 * 256 * 256 * CELL_SIZE, ENDIANNESS_LITTLE)
++		m_cells(*this, "cells", 256 * 256 * CELL_SIZE, ENDIANNESS_LITTLE)
 +	{ }
 +
 +	void vt525(machine_config &config);
@@ -940,7 +940,7 @@ index 22f04488..4d15a8cd 100644
  
  void vt520_state::vt520_mem(address_map &map)
  {
-@@ -133,6 +365,566 @@ void vt520_state::vt520(machine_config &config)
+@@ -133,6 +365,567 @@ void vt520_state::vt520(machine_config &config)
  
  /**************************************************************************************************************
  
@@ -1083,10 +1083,10 @@ index 22f04488..4d15a8cd 100644
 +	}
 +}
 +
-+// cell commands address display memory by context (B2 bits 1-2), row (C4, in units of two scanlines) and column (C3)
++// cell commands address display memory by row (C4, in units of two scanlines) and column (C3); there is one display
++// memory, which the firmware repaints when the session on screen changes (B2 bits 1-2 hold the session it is working on)
 +void vt525_state::cell_command(uint8_t data)
 +{
-+	const unsigned ctx = BIT(m_regs[0x32], 1, 2);
 +	const unsigned row = m_mover_regs[4];
 +	unsigned col = m_mover_regs[3];
 +	unsigned count = -m_mover_regs[6] & 0xff;
@@ -1102,7 +1102,7 @@ index 22f04488..4d15a8cd 100644
 +	case 0x9e: // erase
 +		for (unsigned half = 0; count && col < 0x100; count--, col++, half ^= 1)
 +		{
-+			uint8_t *const cell = &m_cells[((ctx * 256 + row) * 256 + col) * CELL_SIZE];
++			uint8_t *const cell = &m_cells[(row * 256 + col) * CELL_SIZE];
 +			cell[CELL_CHAR] = (data == 0x9c) ? m_mover_regs[0] : 0x00;
 +			cell[CELL_ATTR] = (data == 0x9c) ? m_mover_regs[1] : 0x00;
 +			cell[CELL_RENDITION] = m_regs[0x4d];
@@ -1340,14 +1340,14 @@ index 22f04488..4d15a8cd 100644
 +uint32_t vt525_state::screen_update(screen_device &screen, bitmap_rgb32 &bitmap, const rectangle &cliprect)
 +{
 +	const uint8_t *const lines = &m_ram[0x27e00 | (BIT(m_regs[0x31], 1) << 7)];
-+	const unsigned ctx = (m_regs[0x3b] / 3) & 3;
 +	// B8 bits 0-3 = scanlines per row - 1 (16, 10 or 8), bit 4 = 132 columns of 6 pixels (the firmware loads fonts to suit)
 +	const unsigned height = (m_regs[0x38] & 0x0f) + 1;
 +	const unsigned width = BIT(m_regs[0x38], 4) ? 6 : 10;
 +	const unsigned columns = BIT(m_regs[0x38], 4) ? 132 : 80;
 +	const bool blink = BIT(screen.frame_number(), 5);
 +
-+	// TODO: the firmware also loads RAMDAC entries 10-1f (the same colours, dimmer), 20-3f and 40-7f; what selects them is unknown
++	// RAMDAC entries 10-1f hold the same colours as 00-0f, dimmer; Set-Up shows unavailable items with rendition bit 7
++	// TODO: the firmware also loads entries 20-2f (as 10-1f) and 30-7f (white); what selects them is unknown
 +	auto const pen =
 +			[this] (unsigned index)
 +			{
@@ -1359,7 +1359,7 @@ index 22f04488..4d15a8cd 100644
 +	for (unsigned line = 0; line < 0x40 && (line + 1) * height <= 480; line++)
 +	{
 +		const uint8_t lattr = lines[0x40 + line];
-+		const uint8_t *const row = &m_cells[(ctx * 256 + lines[line]) * 256 * CELL_SIZE];
++		const uint8_t *const row = &m_cells[lines[line] * 256 * CELL_SIZE];
 +		for (unsigned r = 0; r < height; r++)
 +		{
 +			const int y = line * height + r;
@@ -1372,8 +1372,9 @@ index 22f04488..4d15a8cd 100644
 +				const uint8_t code = cell[CELL_CHAR];
 +				const uint8_t rend = cell[CELL_RENDITION];
 +				const uint8_t size = cell[CELL_SIZE_ATTR];
-+				rgb_t fg = pen(cell[CELL_COLOR] >> 4);
-+				rgb_t bg = pen(cell[CELL_COLOR] & 0x0f);
++				const unsigned dim = BIT(rend, 7) << 4;
++				rgb_t fg = pen(dim | (cell[CELL_COLOR] >> 4));
++				rgb_t bg = pen(dim | (cell[CELL_COLOR] & 0x0f));
 +				if (BIT(rend, 5))
 +					std::swap(fg, bg);
 +
@@ -1507,7 +1508,7 @@ index 22f04488..4d15a8cd 100644
  DEC VT420.
  Chips: SCN8031HCFN40, SCN2681TC1N40, M5M4464AP, HM62256LFP-10T, TC23SC070AT, TC531001CP-1815
  Crystals: 43.320
-@@ -152,6 +944,11 @@ ROM_START( vt520 )
+@@ -152,6 +945,11 @@ ROM_START( vt520 )
  	ROM_LOAD( "23-010ed-00.e20", 0x0000, 0x80000, CRC(2502cc22) SHA1(0437c3107412f69e09d050fef003f2a81d8a3163)) // "(C)DEC94 23-010ED-00 // 9739 D" dumped from a VT520-A4 model
  ROM_END
  
@@ -1519,7 +1520,7 @@ index 22f04488..4d15a8cd 100644
  } // anonymous namespace
  
  
-@@ -160,4 +957,4 @@ ROM_END
+@@ -160,4 +958,4 @@ ROM_END
  COMP( 1990, vt420, 0, 0, vt420, vt520, vt520_state, empty_init, "Digital Equipment Corporation", "VT420 Video Terminal", MACHINE_NO_SOUND | MACHINE_NOT_WORKING )
  //COMP( 1993, vt510, 0, 0, vt520, vt520, vt520_state, empty_init, "Digital Equipment Corporation", "VT510 Video Terminal",  MACHINE_NO_SOUND | MACHINE_NOT_WORKING)
  COMP( 1994, vt520, 0, 0, vt520, vt520, vt520_state, empty_init, "Digital Equipment Corporation", "VT520 Video Terminal",  MACHINE_NO_SOUND | MACHINE_NOT_WORKING)

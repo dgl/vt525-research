@@ -23,6 +23,9 @@ git checkout -q -f "$base"
 git clean -q -fd src scripts
 git apply --index "$top/re/mame-vt525.patch"
 
+# MAME's project generator is built first and its makefile asks for gcc by name
+make -C 3rdparty/genie/build/gmake.darwin -f genie.make CC=clang CXX=clang++
+
 make SUBTARGET=vt5xx SOURCES=src/mame/dec/vt520.cpp USE_LIBSDL=1 REGENIE=1 \
 	OVERRIDE_CC=clang OVERRIDE_CXX=clang++ OVERRIDE_LD=clang++ -j"$(sysctl -n hw.ncpu)"
 
