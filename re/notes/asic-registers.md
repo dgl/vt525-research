@@ -1,0 +1,377 @@
+# VT525 firmware and gate-array notes (V2.1 ROM)
+
+Working notes. Addresses are `bank:addr` for code, XDATA addresses for I/O. Status of each
+claim: **seen** (read directly in disassembly), **guess** (inferred, needs a trace).
+
+## Code layout
+
+- 8 banks x 64K. Bank = P1.6:P1.5:P1.4. Reset runs bank 7 (P1 = FFh). *seen*
+- Reset vectors: banks 0-3 -> 0980, bank 4 -> 0F08, 5 -> 125C, 6 -> 145C, 7 -> 2947. *seen*
+- 0030-0983 is byte-identical in all banks: interrupt handlers and bank-call glue. *seen*
+- 0030: signature `AA 55 25 32 "DEC520"`. Code at 7:004E compares ROM 0030.. (MOVC) against
+  XDATA 0030.. (MOVX), 10 bytes: looks like the ROM-cartridge presence check. *guess*
+- 7:0075: ROM checksum. For each bank n (1-8, selected via P1.4-6) the byte sum of 0000-FFFF
+  plus n must be 0 mod 256. Error counter in IRAM 77h. *seen*
+- 7:4204: delay loop, A = count of ~100-unit delays. *seen*
+
+## I/O page 7Fxx
+
+All gate-array access is XDATA 7F00-7FFF, either `MOV DPTR,#7Fxx` or `P2=7Fh` + `MOVX @R0`.
+
+The gate array registers are 7F80-7FFF. **7F00-7F7F is ordinary RAM**: the firmware keeps a
+shadow copy of each write-only register 80h below it (which is why almost every write is
+doubled). The vertical-interrupt handler (0:017C-024A) copies selected shadows into the real
+registers, gated by request bits in IRAM 6Eh: bit 0: B1, B5; bit 1: B8-BA; bit 2: BC-BE;
+bit 3: CA-CC; bit 4: D0, D2, A4-A7. Main code sets 6Eh bits then spins on `MOV A,6Eh; JNZ`
+until the interrupt has applied them. *seen*
+
+Confirmed by running the firmware in `re/scripts/vt525.py` (self-test passes with this model):
+
+| Addr | Dir | Function | Evidence |
+|---|---|---|---|
+| 7FB6 (+7F36) | W | RAM page for XDATA 8000-FFFF. Bit 7 = map cartridge ROM into data space instead. Values seen 00-34h in test; 11h or 05h normal (chosen by flag 22h.7) | 7:2D4E, 7:08B3, 7:0042 |
+| 7FA0-7FA7 (+7F20-27) | R/W | Bt481 RAMDAC, RS0-2 = A0-A2: write address, palette data (6-bit, 3 per entry), pixel mask, read address | 7:31C1, 7:32FF |
+| 7FFB | R | PS/2 keyboard status: bit 1 = byte received, bits 2-3 = receive error, bit 5 = clock line, bit 6 = transmit done | 7:253A-25F0, ISR 7:010C |
+| 7FFB | W | 0Eh clears keyboard status | same |
+| 7FFA | R | keyboard received byte | 7:259D |
+| 7FF8 (+7F78) | W | keyboard byte to send | 7:25A5 |
+| 7F9B, 7FEA, 7FF5 | R | polled together from shared code 05D2/05F1/0610 in the main loop: *guess* status of Comm1-3 | trace |
+| 7F12, 7F62, 7F6D, 7F9A, 7F9C, 7FDA, 7FDB, 7FE9, 7FF4 | R | read once per pass from 3:2A7F-2D2D: not yet identified | trace |
+| 7FD6 | R/W | tested with bits 6/7 after filling 8000-81FF and 7E00-7EFF (7:2C91): *guess* video/row-buffer compare status | 7:2C91 |
+
+Boot (7:2947): writes A0h/E0h to 7FB0, clears 7FF6, 7FD7, then loads a table at 7:2B96 of 33
+(reg, ?, value) triples into page 7F (regs A2-F6).
+
+## Keyboard start-up dialogue (7:247D)
+
+Waits for the power-on AAh by counting 10 clock pulses on status bit 5, else sends FFh
+(expects FA, AA). Then F2h (expects FA, AB, id). Then AFh: a reply of FEh (resend, what a PC
+keyboard gives to an unknown command) sets flag 22h.2. *guess*: an LK411 answers AFh
+differently, and 22h.2 is "PC-layout keyboard". The self-test then chases the LEDs with EDh.
+
+## RAM (7:2BFA)
+
+- 0000-7EFF: fixed RAM. 7E00-7EFF is cleared separately (7:2C86). 7F00-7FFF: gate array.
+- 8000-FFFF: 32K window, page = register 7FB6.
+- Sizing test probes four groups of page values (00-04, 10-14, 20-24, 30-34), storing a
+  result pair per group in IRAM E0-E7: `00 00` absent, `0F 00` four pages, `FF FF` eight
+  pages (page n+4 does not alias page n). Group 0 must exist. Result flags in 27h and 22h.7.
+- The model currently gives every group 8 distinct pages (2 MB), which the firmware accepts.
+  The real board has 3 x 256Kx4 DRAM, so the true layout is smaller and still **unknown**;
+  which groups exist decides the 11h/05h default mapping.
+
+## Block mover (7:2899, 7:28DD)
+
+Modelled; the firmware's RAM clear and row clears work through it.
+
+- 7FC0-7FC2: source linear address (C0 = bits 0-6, C1 = bits 7-14, C2 = bits 15+)
+- 7FC3-7FC5: destination, same packing
+- 7FC6-7FC7: negated byte count, low/high
+- 7FC9: command 13h or 03h (03h when flag 27h.4 is set; difference unknown); starts the move
+- Copy is ascending, so an overlapping move replicates a pattern: the firmware clears RAM by
+  doubling a cleared block, and clears a screen row by replicating one 3-byte cell.
+- 7FD6 read: taken to be the last byte moved (self-test 7:2C91 checks bit 7 after moving FFh
+  and bit 6 after moving 00h). *guess that fits*
+- P1.0 is polled (`JNB P1.0,$`) before C9 and before some B2 writes: a ready/safe-to-write
+  line. Tied high in the models.
+
+## Interrupts
+
+- INT0 (0003 -> 0100): status 7FFB. Bit 1 keyboard byte, bit 4 vertical interrupt. Bits are
+  cleared by writing 1s (02h, 0Eh, 10h seen). *seen*
+- T0 (000B -> 0534): timer tick; polls 7FF5, 7F9B, 7FEA bit 4 (one per comm port).
+- INT1 (0013 -> 13E4, bank-specific code): not examined; *guess* UART service.
+
+## Memory map
+
+Linear RAM addresses are what the block mover and page register use.
+
+- CPU 8000-FFFF = linear (page register 7FB6) << 15. Post-boot pages seen: 02, 03 (character
+  generator), 05 (default), 0C, 0D (screen rows).
+- CPU 0000-7F7F is modelled as linear 20000-27F7F. Evidence: the power-up clear skips exactly
+  20000-27FFF, and default page 05h makes 20000-2FFFF one flat 64K. *inferred*
+- 7E00-7EFF: a table `00 08 10 ... D8 FF FF` (28 entries, step 8) appears at 7E00. *guess*:
+  the display line table read by the gate array. Not decoded.
+- Screen rows: 3 bytes per cell (blank cell = `00 00 70`), 132 cells = 18Ch bytes per row,
+  rows seen around linear 066000-069000.
+- 7FB8-7FBB and 7FBC-7FBF are two parallel register groups, selected by which of the two
+  on-screen windows a session occupies (routine 0:10C4). B8/BC hold mode bits, B9/BD colour
+  nibbles from 7011h, BB/BF a per-session value from tables at 08AB/08AF. Not decoded.
+
+## Character generator
+
+Decoded and confirmed by rendering (`re/scripts/chargen2png.py`, images in `re/notes/img/`).
+The firmware decompresses its fonts from ROM into linear 10000-1FFFF (loader at 6:1600).
+
+For font number f, character code c, scanline r (0-15):
+
+    addr = 10000h + ((c >> 3) & 3) * 4000h + (c & 7) * 800h + r * 80h + col
+    col  = f * 8 + (c >> 5)
+
+`mem[addr]` is the left 8 pixels (bit 0 leftmost); pixels 9-10 are bits 0-1 of a nibble at
+`addr - col + 50h + col/2` (low nibble for even col). So each 128-byte scanline record holds
+80 glyph columns: room for 10 fonts of 256 characters. Font 0 is ISO Latin-1 with DEC
+control pictures. Only font 0 is displayed as far as seen; the firmware reloads this RAM when
+the cell size changes (see "Display, additions").
+
+## MAME status
+
+`re/mame-vt525.patch` (against mamedev/mame 701cae98) adds a `vt525` machine. In MAME the
+firmware passes the same self-test steps and shows the same keyboard dialogue as the Python
+model (FF, F2, AF, then LED writes 01, 04, 05). It then loads its fonts and clears the screen
+rows. Block mover, vertical interrupt and INT0 are in. (Later: display, EEPROM, serial ports
+and keyboard work; see the last section.)
+
+## Boot progress in the model
+
+Self-test step counter (IRAM 77h) reaches 30h, interrupts are enabled (IE=87h: INT0, T0,
+INT1) and the firmware runs its main loop in banks 0, 1 and 3. No video yet.
+
+## Other XDATA regions (by count of `MOV DPTR,#` + MOVX sites)
+
+7Fxx 2410, 91xx 1400, 00xx 824, 74xx 772, 0Dxx 710, 0Exx 661, 90xx 616, 73xx 377, 08xx 341,
+70xx 267. Everything outside 7Fxx is RAM (fixed below 7F00, paged from 8000; see RAM above).
+
+## IRAM
+
+58h/59h: status flag bytes (59h bit 1 set on one boot path). 74h: set to 10h at reset, used
+as DPL with DPH=02h. 77h: self-test step counter.
+
+## Findings of 2026-12-15 (supersede earlier sections where they differ)
+
+### RAM reads are pipelined
+A RAM read returns the byte fetched by the *previous* RAM read and starts the fetch for its own
+address. Evidence: every RAM read in the firmware is `MOVX A,@DPTR / NOP / MOVX A,@DPTR`; the
+stack restore loop at 2:D1BD reads address n+1 to get the byte at n; without this the firmware
+restarts itself after ~10 s (2:D1AD pushes a garbage return frame). I/O registers (7F80-7FFF)
+are read directly (single MOVX). Modelled as one latch shared by low RAM and paged RAM.
+
+### Low RAM
+CPU 0000-7F7F = linear 20000-27F7F is confirmed: the block mover clears CPU 0100-7EFF with
+destinations 020100-027E00 and fills the line table with 027E00 -> 027E01.
+Bit 7 of the page register (cartridge) also removes low RAM in the model (reads FF).
+
+### EEPROM
+I2C bit-bang at 0:3423-34CD. P1.1 = SCL, P1.2 = SDA. Device select byte is A0h | page<<1
+(0:345E), i.e. a 24C164 strapped A2-A0 = 010; MAME's 24C16 answers the same addresses.
+A blank (FFh) EEPROM is initialised silently; "NVR Error - 1" appears when the device does
+not answer.
+
+### Display: cell engine commands (7FC9, bit 7 or bits 2-3 set)
+Besides the plain copies (13h/03h) the mover register takes "cell" commands. They address
+display memory by context, row and column, not by linear address:
+
+- 7FB2 bits 1-2 = display context (session number & 3: session 4 -> 0); bit 3 from 2Fh.0
+  (set for 132-column erase); bit 0 set when the session is the second window (29h.1);
+  high bits from table 7:1632 [E0 90 70] indexed by XDATA 08D5.
+- 7FC4 = row id (multiples of 8, 00-F0); 7FC3 = column (doubled for double-width lines).
+- 7FC6 = negated cell count (FF = 1, FE = 2, 7C = 132, B0 = 80).
+- 7FC7 = F0/F6/F8 by display mode (table 7:162C). Meaning unknown.
+- 7FC0 = character, 7FC1 = attribute byte, 7FCD = second attribute byte, 7FCF = colours
+  (70h = foreground 7, background 0).
+- 9Ch = write character (shared routine 0678-06C4). 9Eh = erase (7:3FE6 erases all 31 rows,
+  7:4032 erases part of a row). C0/C1 are stale mover source bytes during 9Eh so erase must
+  not use them.
+- Not yet seen executing: 9Dh/8Dh (7:14EA, count in C6), 9Fh, 1Ch/1Eh, 8Ch/8Eh, and a
+  caller-supplied command at 7:14D7.
+
+The firmware also keeps every page in "page memory" with direct CPU writes (3:799D): 3 bytes
+per cell (attribute, character, colours), 18Ch bytes per row, at 64K segment 05h for the
+power-up screen. BB/BF (03/06/09/0C by session, 05/08/0B) look like 64K segment numbers.
+Where the gate array keeps display cells physically is unknown; MAME uses a private array.
+
+### Display: line table
+Low RAM 7E00 (or 7E80 when 7FB1 bit 1 is set) holds one row id per screen line, FFh ends the
+list. 7E40/7EC0 hold one attribute byte per line (seen: 00, 08, 18, 38, 40; bit meanings not
+decoded). Shared code 040A-04E6 edits these tables.
+
+### Palette
+Routines at 7:347D-351A load 16 entries at RAMDAC index 00/40 (per-session table), 10/50,
+20/60, 30/70 (from XDATA 7600). Each entry is 3 bytes of 4-bit values shifted left twice
+(4 bits per gun, written to a 6-bit DAC). So the pixel index is 7 bits: bit 6, a 2-bit
+group and a 4-bit colour. 7FBA/7FBE low 2 bits are used as the group in MAME (guess: BA = 02
+while group 2 is the only one giving visible text). 3:2290 saves and 3:22F9 restores 128
+entries around the self-test.
+
+### Serial ports
+Three identical ports in the gate array. Register (Comm1, Comm2, Comm3):
+
+| reg | C1 | C2 | C3 | function |
+|---|---|---|---|---|
+| mode | 7FEB | 7F90 | 7FE0 | 21h/01h normal. Bit 0 = 8 data bits; bits 2-4 parity (guess) |
+| speed | 7FEC | 7F91 | 7FE1 | high nibble rx, low nibble tx: 0-A = 300, 600, 1200, 2400, 4800, 9600, 19200, 38400, 57600, 76800, 115200 (from the delay table 7:23A1) |
+| command | 7FED | 7F92 | 7FE2 | 00, C0 C0 = reset; 03 = run |
+| tx data | 7FEE | 7F93 | 7FE3 | |
+| control | 7FEF | 7F94 | 7FE4 | bit 7 = internal loopback (FBh in self-test, 7Bh normal); bit 0 = transmit enable; bits 1-2 modem outputs? |
+| int | 7FF0 | 7F95 | 7FE5 | write: enables (low nibble). read: bit 1/2 = receive ring level events, bit 3 = transmitter empty. INT1 |
+| threshold | 7FF1 | 7F96 | 7FE6 | 04/08 at init; 38h/30h/04h/00h written by the INT1 handler |
+| ring base | 7FF2 | 7F98 | 7FE7 | high byte of the receive ring in low RAM: 28h, 40h, 58h |
+| ring mask | 7FF3 | 7F99 | 7FE8 | FCh = 400h-byte ring |
+| modem out | 7FF4 | 7F9A | 7FE9 | written from 6Fh; read bits 0-1 gate transmission |
+| status | 7FF5 | 7F9B | 7FEA | bit 6 = ring not empty; write 08h = one byte consumed. bit 4 (polled in T0 ISR, ack 10h) and bit 7 (ack 80h) unknown; 06h written after level interrupts |
+| modem change | 7FDB | 7F9C | 7FDA | bits 6-7; C0h written to clear |
+| extra | 7FD9 | 7F97 | 7FD8 | 02/01 |
+
+Received bytes are stored by the gate array in the ring: the first byte after reset goes to
+base+1 (self-test sets its read pointer 5Bh:5Ah to base:01). Consumer: 0:2ABC. Transmit
+interrupt handler: 5:1BFB (queue at 2E00, XON/XOFF from 0Dh bits 7/6). INT1 handler: 5:1A6C.
+Thunks: 13F4/13FC/1404 -> 5:1DD0/1DF5/1E16.
+Self-test: 7:222D sends one byte at each speed in loopback and expects it back; 7:21A6 is a
+modem-line test that probably needs an external loopback plug (table 7:2216).
+Flow-control thresholds (int bits 1-2, status bit 4) are not modelled.
+
+### Boot result in MAME
+With EEPROM and serial ports the screen shows "Selftest OK" (double-width line) and the
+firmware idles in its main loop at 0:2190.
+
+## Findings of 2026-12-15, part 2 (supersede the sections above where they differ)
+
+### Session and port data windows (7FBB, 7FBF)
+The low RAM is not all fixed. CPU 0000-0FFF shows the two 2K pages selected by 7FBB and CPU
+1000-17FF the 2K page selected by 7FBF: linear = 20000h + offset + (reg << 11). Evidence:
+tables at 08A7 (18h, 30h, 48h, 60h = high byte of the session structures 1800/3000/4800/6000)
+and 08AB/08AF are written to 7FBB (03/06/09/0C = 1800h >> 11 ...) and 7FBF (05/08/0B = port
+blocks 2C00/4400/5C00 minus 1000h >> 11) by 08C3/08D0 before any access to "current session"
+data at 0000-0FFF or "current port" data at 1000-17FF. Without the windows the firmware
+initialises every session into the same bytes, no session gets a comm port (`[+0Bh] & 3`),
+and neither serial nor keyboard input is processed. With them: session 1 = Comm1,
+session 2 = Comm2, status line shows "S1=comm1 9600N81".
+MAME also uses (7FBB / 3) & 3 as the display context shown on screen.
+
+### Timer 0 input (P3.4)
+TMOD = 26h: timer 0 is an 8-bit auto-reload *counter* of external pulses on T0, reload 16h
+(234 pulses per interrupt). Its interrupt (7:058E) polls the serial ports and runs the time of
+day clock: 50 interrupts a second, 60 s, 60 min, 24 h at 7403-7405, with 45h preloaded with 8
+once a minute, i.e. 2992 interrupts a minute. So T0 is about 11.67 kHz. The source is unknown;
+4/13 of the 37.9 kHz line rate fits (160 pulses a frame) and is what MAME feeds. Without T0
+pulses the firmware never polls receive activity and never drains the keyboard queue.
+
+### Serial ports, additions
+- status bit 7: set when a character has been received; the idle loop (0:23BE) waits for it
+  and acknowledges with 80h. Without it received data sits in the ring unread.
+- status bit 4: polled by the T0 interrupt (7:05CE), acknowledged with 10h; makes the
+  firmware send XOFF (0Dh bit 6 -> 5:1DD0). Probably "ring above high level". Not modelled.
+- int bits 1/2: MAME raises bit 1 when the ring count reaches threshold * 16 and bit 2 when it
+  drains to extra * 16. The units and the use of "extra" are guesses; the firmware does send
+  XOFF/XON around long bursts with this.
+- control: outside loopback the transmitter runs regardless of bit 0 (bit 0 clear, 7Ah, is
+  the normal value while replies are sent); in loopback the self-test needs bit 0.
+- A blank EEPROM gives 9600 8N1 on all ports (the "115200" seen before was the missing
+  port window, not a default).
+- The first byte received after power-up only dismisses "Selftest OK" and repaints.
+
+### Keyboard
+The firmware works in **scan code set 3**. Its run-time start-up script (common area 0368)
+sends F5, AF, F5, F0 03, F8 (all keys make/break), F4. Table 2:5670 maps a set 3 code to an
+internal key number (07, 0F, 17 ... 5E = F1-F12 -> 5F-6A); codes of 73h and above are ignored.
+Scancodes are queued by the INT0 handler at 7303.. and consumed by 2:48F6 from the T0
+interrupt's bottom half (0648).
+
+The reply to AFh decides the layout (7:24CE): FEh (resend, what a PC keyboard answers) sets
+22h.2 = PC layout, `Pk = 1` in DA2. Any other reply leaves it clear = LK layout, `Pk = 0`.
+What an LK411 really answers is **unknown**; MAME answers FAh. The second ID byte after F2
+(AB xx) is read and not checked; MAME sends 83h, also a guess.
+
+LK layout (22h.2 clear), from pressing every key in MAME and reading Comm1:
+- F13 09, F14 0A, Help 0B, Do 0C, F17 10, F18 57, F19 5F, F20 62 (CSI 25~ ... 34~). The first
+  five and keypad minus agree with Brouwer's "Keyboard scancodes" section 5 (LK411).
+- Editing keys send the code of the PC key with the nearest meaning: Find 6E, Insert Here 67,
+  Remove 64, Select 65, Prev 6F, Next 6D (CSI 1~ ... 6~). Table 2:565D does this remap.
+- Keypad: PF1-PF4 76, 77, 7E, 84; minus 13; comma 7C; the rest as a PC keypad.
+- 08 gives `` ` ~ `` and 0E gives `< >` (2:565D: 5E -> 00, 00 -> 26). *inferred* from photos
+  of the owner's LK450-AA and Brouwer's LK411 photos: the key left of 1 sends 08 (marked ESC
+  on the LK450, `` ` ~ `` "(ESC)" on the LK411) and the key left of Z sends 0E (marked `` ~ ` ``
+  on the LK450, `< >` on the LK411).
+  *seen* on the physical VT520 with the LK450-AA (2026-12-16): DA2 is `ESC[>64;21;0c` (LK
+  keyboard, so AFh is not answered with FEh), the ESC key types `` ` `` and the `` ~ ` `` key
+  types `<`. The codes on the wire were not captured.
+- Left Compose 28, right Compose 58, Alt 19 / 39, Lock 14, Ctrl 11. The LK411 has one Ctrl,
+  left of Lock on the home row; bottom row is Compose, Alt, space, Alt, Compose. The LK450
+  differs only in having Control in place of the right Compose.
+- The LK450's blue PC legends agree with the codes found: Find/Insert Here/Remove =
+  Home/Ins/Del, Select/Prev/Next = End/PgUp/PgDn, F18-F20 = PrtSc/Scroll Lock/Pause,
+  PF1-PF4 = Num Lock / * -. The `\ |` key sits beside Return, which is why 2:565D maps 19 -> 25.
+- 51, 53, 5D, 68, 78 are in the table too; not identified (53 is the ISO key beside Return).
+
+Define Key Editor (Set-Up, Keyboard, Define key...): its "Key number" is a key position number
+in the style of the IBM 101-key numbering (`` ` `` 001, F1 112, Num Lock position 090), not the
+internal key number. `lk411-key-numbers.txt` lists it for every emulated key. *seen*: the 14
+keys read on the physical VT520 with the LK450 (`` ` `` 001, F1 112, F11 122, F13 124, F14 125,
+Help 126 "F15", Do 127 "F16", F17 130, left Compose 059, right Compose position 063, PF1 090,
+PF4 105, keypad minus 106, keypad comma 107) give the same numbers in MAME, so those scan
+codes are right. The VT520's Keyboard menu has no option to make `` ` ~ `` send ESC; the key
+editor is the way to do it.
+
+Set-Up key:
+- LK layout: F3 (17h) at any time.
+- PC layout: F3 only until the first key of any kind has been pressed after power-on. 2:4B20
+  takes F3 as Set-Up only while XDATA 7349 is not FFh, and 2:7ED4 writes FFh there at the
+  first key press. After that Set-Up is Alt + Print Screen or Caps Lock (held) + Print Screen
+  (set 3 code 57h). Checked with an earlier PC-keyboard model: A then F3 does nothing, A then
+  Alt+Print Screen opens Set-Up.
+
+MAME: `lk411_device` (bus/pc_kbd/lk411.cpp), high level, own key matrix with each key at
+row * 16 + column = scan code. An earlier generic PS/2 device that translated set 2 to set 3
+was dropped in its favour. MAME's own PC keyboards (pcat101, ms_naturl) need ROMs that are not
+here, so they are not offered as options and are untested with this firmware.
+
+### NVR
+Boot (0:ACB8 -> 0:8CEC) reads blocks with checksums (0:3373). With a blank EEPROM every read
+fails, the firmware falls back to factory defaults (0:8FAD) without an error message, and
+writes nothing. Set-Up "Save settings" writes 1277 bytes; the next boot loads them (checked:
+"Selftest OK", same DA replies, EEPROM file unchanged by the boot).
+
+### Block mover direction
+Command 13h counts both addresses up; 03h counts them down from the addresses given (7:2812
+sets 27h.4 for it). ICH moves page memory with 03h: source = last byte of the last cell moved.
+Page memory cells are (colours, attribute, character) at row base + 3n - 1 .. 3n + 1, rows
+18Ch apart, e.g. session 1 line 5 at linear 66ABB.
+
+### Display, additions
+- **Row ids are in units of two scanlines**, not row numbers: line table entries step by 8 with
+  16-line rows, by 5 with 10-line rows (DECSNLS 36), and by 4 with 8-line rows. MAME keys its
+  private cell array by the full id.
+- 7FC7 = negated row height (F0 = 16, F6 = 10, F8 = 8; erases also use F3 and F9).
+- 7FB8 bits 0-3 = scanlines per row - 1 (0Fh, 09h); bit 4 = 132 columns (6-pixel cells; the
+  firmware reloads the font RAM with narrow glyphs, same addressing); bit 5 is set in Set-Up
+  (unknown). 7FB2 high bits follow the row height (E0/90/70), bit 3 = 132 columns.
+- 7FCE (stored per cell): bit 1 = double width, bit 0 = double height, bit 2 = bottom half.
+  Double-size characters are written as two cells with count 2 (C6 = FEh): left then right half.
+- 7FCD is the rendition that is displayed: 10h underline, 20h reverse, 40h blink. 7FC1 carries
+  the same bits for ordinary text but not for the status line or menu highlights.
+- Bold is not an attribute bit: it selects colours 8-15 (CF = F0h for bold white on black).
+- The text cursor is drawn by the firmware as a reverse cell; there is no cursor register.
+- Line table: bit 1 of 7FB1 selects the table (0 = 7E00, 1 = 7E80); the firmware builds the
+  other one and flips the bit (3:66E1). The table is not FF-terminated: attribute bit 6 marks
+  the entry after the last line (7FB5 gets the count at 720A - 1 at the same time; 7FB4 stays 1Dh).
+  Attribute bit 7 = line belongs to the second window. Bits 3-5 are only kept when 29h.2 is
+  set (3:6C71) and are 38h on the window title line, 08h on text lines and 18h on the status
+  line: probably the window frame (sides, top, bottom). Not drawn in MAME.
+- Screen layout comes from the element counts at 7200 (3:66E1 ff.): with 16-line rows there
+  are 30 lines: session icons (S1, S2), striped title bar, 25 text lines, status line, 2 spare.
+  Set-Up uses the plain 7E00 table (no attributes): title on line 0, summary on line 28.
+- Scrolling, IL and DL only rotate line table entries; no further cell commands were needed
+  for vttest-style output (9Dh/8Dh/9Fh/1Ch/1Eh/8Ch/8Eh still unseen).
+
+### Palette, corrected
+The 16 text colours are RAMDAC entries 00-0F (6-bit guns; MAME scales them to 8 bits).
+Entries 10-1F hold the same colours at about 2/3 intensity, 20-3F and 40-7F are also loaded;
+what selects them is unknown (7FBA = 02 is *not* a group select: using it gave grey text).
+DECCTR (`DCS 2 $ p`) rewrites entries 00-0F; DECRQTSR (`CSI 2;2 $ u`) reports the table.
+
+### Phase 3 checks (MAME, V2.1 ROM, 2026-12-15)
+- Power-up: "Selftest OK"; no NVR or Comm errors.
+- DA1 `ESC[?65;1;2;7;9;12;18;19;21;22;23;24;42;44;45;46c`, DA2 `ESC[>65;21;0c` (65 = VT525,
+  firmware 2.1; third field 1 = PC keyboard, 0 = LK, which is what the LK411 model now gives), DSR `ESC[0n`.
+- Set-Up opens with F3, shows "VT525 V2.1", and has the Color menu (Assign colors, Alternate
+  text colors, Define colors, Select color mode: ANSI SGR / Alternate / Mono, ...).
+- SGR 30-37/40-47 and bold, DECAC (`CSI 1;14;4,|`), DECCTR set and report, DECDWL/DECDHL,
+  DECCOLM 132, DECSNLS 36, ICH/DCH/IL/DL and scrolling render as expected.
+- Keys typed on the emulated keyboard arrive at the host (letters, Return, cursor keys, F6).
+
+### Tools
+- `re/scripts/mrun.sh SECS DUMP [mame args]`: headless run; `KEYS="14:F3;15:Down"`
+  presses keys; `BPS=file` with `-debug -debugger none` logs at breakpoints (see
+  `mame_dump.lua`). Dumps RAM, IRAM, display cells (`cells.py DUMP.cells [-a]`), palette, PNG.
+- `re/scripts/serial_test.py SECS DUMP 'bytes or [(t, bytes), ...]' 0 [mame args]`: Comm1 on a
+  socket; prints what the terminal sent back.

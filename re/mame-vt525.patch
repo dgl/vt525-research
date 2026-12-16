@@ -1,0 +1,1539 @@
+diff --git a/scripts/src/bus.lua b/scripts/src/bus.lua
+index 75f1aa61..d92c4fa2 100644
+--- a/scripts/src/bus.lua
++++ b/scripts/src/bus.lua
+@@ -4689,6 +4689,8 @@ if BUSES["PC_KBD"] then
+ 		MAME_DIR .. "src/devices/bus/pc_kbd/pcat101.h",
+ 		MAME_DIR .. "src/devices/bus/pc_kbd/hle_mouse.cpp",
+ 		MAME_DIR .. "src/devices/bus/pc_kbd/hle_mouse.h",
++		MAME_DIR .. "src/devices/bus/pc_kbd/lk411.cpp",
++		MAME_DIR .. "src/devices/bus/pc_kbd/lk411.h",
+ 	}
+ end
+ 
+diff --git a/src/devices/bus/pc_kbd/lk411.cpp b/src/devices/bus/pc_kbd/lk411.cpp
+new file mode 100644
+index 00000000..41d5cd0e
+--- /dev/null
++++ b/src/devices/bus/pc_kbd/lk411.cpp
+@@ -0,0 +1,531 @@
++// license:BSD-3-Clause
++// copyright-holders:Patrick Mackinlay, David Leadbeater
++/*
++ * DEC LK411 keyboard high-level emulation.
++ *
++ * A PS/2 keyboard with the DEC editing and function keys, used with the VT510, VT520 and VT525
++ * terminals and with Alpha and DECpc systems. It works in scan code set 3. Each key is at the
++ * matrix position (row * 16 + column) that equals its scan code.
++ *
++ * Serial I/O follows the PS/2 mouse high-level emulation: a 40kHz timer gives a 10kHz clock
++ * with the data line sampled or driven mid-cycle.
++ *
++ * The scan codes of F13, F14, Help, Do, F17, the keypad minus and the left compose key are
++ * those given in "Keyboard scancodes" by Andries Brouwer, section 5; the rest is what the
++ * VT525 firmware expects.
++ *
++ * The key left of 1 sends 08h and the key left of Z sends 0Eh, the codes of Esc and ` on a PC
++ * keyboard; the terminals take them as ` ~ and < >. An LK450, which has the same keys marked
++ * Esc and ` ~ for PC use, gives ` and < on a VT520 and is reported as an LK keyboard.
++ *
++ * TODO
++ *   - the second identification byte and the reply to command AFh are guesses; the terminals
++ *     only require that AFh is not answered with FEh
++ *   - per-key make/break/typematic settings, receive parity error handling, indicators
++ */
++
++#include "emu.h"
++#include "lk411.h"
++
++#include "machine/keyboard.ipp"
++
++#define LOG_RXTX    (1U << 1)
++#define LOG_COMMAND (1U << 2)
++
++//#define VERBOSE (LOG_RXTX | LOG_COMMAND)
++#include "logmacro.h"
++
++DEFINE_DEVICE_TYPE(PC_KBD_DEC_LK411, lk411_device, "kb_lk411", "DEC LK411 Keyboard (HLE)")
++
++ALLOW_SAVE_TYPE(lk411_device::serial_state);
++
++static constexpr attotime serial_cycle = attotime::from_usec(25);
++
++static INPUT_PORTS_START(lk411)
++	PORT_START("row_0")
++	PORT_BIT(0x0080, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_F1) PORT_NAME("F1")
++	PORT_BIT(0x0100, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_TILDE) PORT_CHAR('`') PORT_CHAR('~')
++	PORT_BIT(0x0200, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_F13) PORT_CODE(KEYCODE_PRTSCR) PORT_NAME("F13")
++	PORT_BIT(0x0400, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_F14) PORT_CODE(KEYCODE_SCRLOCK) PORT_NAME("F14")
++	PORT_BIT(0x0800, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_F15) PORT_CODE(KEYCODE_PAUSE) PORT_NAME("Help")
++	PORT_BIT(0x1000, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_F16) PORT_CODE(KEYCODE_MENU) PORT_NAME("Do")
++	PORT_BIT(0x2000, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_TAB) PORT_NAME("Tab") PORT_CHAR(9)
++	PORT_BIT(0x4000, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_BACKSLASH2) PORT_CHAR('<') PORT_CHAR('>')
++	PORT_BIT(0x8000, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_F2) PORT_NAME("F2")
++
++	PORT_START("row_1")
++	PORT_BIT(0x0001, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_F17) PORT_NAME("F17")
++	PORT_BIT(0x0002, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_LCONTROL) PORT_NAME("Ctrl") PORT_CHAR(UCHAR_SHIFT_2)
++	PORT_BIT(0x0004, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_LSHIFT) PORT_NAME("Shift (Left)") PORT_CHAR(UCHAR_SHIFT_1)
++	PORT_BIT(0x0008, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_PLUS_PAD) PORT_NAME("Keypad -")
++	PORT_BIT(0x0010, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_CAPSLOCK) PORT_NAME("Lock") PORT_CHAR(UCHAR_MAMEKEY(CAPSLOCK))
++	PORT_BIT(0x0020, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_Q) PORT_CHAR('q') PORT_CHAR('Q')
++	PORT_BIT(0x0040, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_1) PORT_CHAR('1') PORT_CHAR('!')
++	PORT_BIT(0x0080, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_F3) PORT_NAME("F3")
++	PORT_BIT(0x0200, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_LALT) PORT_NAME("Alt Function (Left)")
++	PORT_BIT(0x0400, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_Z) PORT_CHAR('z') PORT_CHAR('Z')
++	PORT_BIT(0x0800, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_S) PORT_CHAR('s') PORT_CHAR('S')
++	PORT_BIT(0x1000, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_A) PORT_CHAR('a') PORT_CHAR('A')
++	PORT_BIT(0x2000, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_W) PORT_CHAR('w') PORT_CHAR('W')
++	PORT_BIT(0x4000, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_2) PORT_CHAR('2') PORT_CHAR('@')
++	PORT_BIT(0x8000, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_F4) PORT_NAME("F4")
++
++	PORT_START("row_2")
++	PORT_BIT(0x0002, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_C) PORT_CHAR('c') PORT_CHAR('C')
++	PORT_BIT(0x0004, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_X) PORT_CHAR('x') PORT_CHAR('X')
++	PORT_BIT(0x0008, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_D) PORT_CHAR('d') PORT_CHAR('D')
++	PORT_BIT(0x0010, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_E) PORT_CHAR('e') PORT_CHAR('E')
++	PORT_BIT(0x0020, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_4) PORT_CHAR('4') PORT_CHAR('$')
++	PORT_BIT(0x0040, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_3) PORT_CHAR('3') PORT_CHAR('#')
++	PORT_BIT(0x0080, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_F5) PORT_NAME("F5")
++	PORT_BIT(0x0100, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_LWIN) PORT_NAME("Compose Character (Left)")
++	PORT_BIT(0x0200, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_SPACE) PORT_CHAR(' ')
++	PORT_BIT(0x0400, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_V) PORT_CHAR('v') PORT_CHAR('V')
++	PORT_BIT(0x0800, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_F) PORT_CHAR('f') PORT_CHAR('F')
++	PORT_BIT(0x1000, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_T) PORT_CHAR('t') PORT_CHAR('T')
++	PORT_BIT(0x2000, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_R) PORT_CHAR('r') PORT_CHAR('R')
++	PORT_BIT(0x4000, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_5) PORT_CHAR('5') PORT_CHAR('%')
++	PORT_BIT(0x8000, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_F6) PORT_NAME("F6")
++
++	PORT_START("row_3")
++	PORT_BIT(0x0002, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_N) PORT_CHAR('n') PORT_CHAR('N')
++	PORT_BIT(0x0004, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_B) PORT_CHAR('b') PORT_CHAR('B')
++	PORT_BIT(0x0008, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_H) PORT_CHAR('h') PORT_CHAR('H')
++	PORT_BIT(0x0010, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_G) PORT_CHAR('g') PORT_CHAR('G')
++	PORT_BIT(0x0020, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_Y) PORT_CHAR('y') PORT_CHAR('Y')
++	PORT_BIT(0x0040, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_6) PORT_CHAR('6') PORT_CHAR('^')
++	PORT_BIT(0x0080, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_F7) PORT_NAME("F7")
++	PORT_BIT(0x0200, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_RALT) PORT_NAME("Alt Function (Right)")
++	PORT_BIT(0x0400, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_M) PORT_CHAR('m') PORT_CHAR('M')
++	PORT_BIT(0x0800, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_J) PORT_CHAR('j') PORT_CHAR('J')
++	PORT_BIT(0x1000, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_U) PORT_CHAR('u') PORT_CHAR('U')
++	PORT_BIT(0x2000, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_7) PORT_CHAR('7') PORT_CHAR('&')
++	PORT_BIT(0x4000, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_8) PORT_CHAR('8') PORT_CHAR('*')
++	PORT_BIT(0x8000, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_F8) PORT_NAME("F8")
++
++	PORT_START("row_4")
++	PORT_BIT(0x0002, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_COMMA) PORT_CHAR(',')
++	PORT_BIT(0x0004, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_K) PORT_CHAR('k') PORT_CHAR('K')
++	PORT_BIT(0x0008, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_I) PORT_CHAR('i') PORT_CHAR('I')
++	PORT_BIT(0x0010, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_O) PORT_CHAR('o') PORT_CHAR('O')
++	PORT_BIT(0x0020, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_0) PORT_CHAR('0') PORT_CHAR(')')
++	PORT_BIT(0x0040, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_9) PORT_CHAR('9') PORT_CHAR('(')
++	PORT_BIT(0x0080, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_F9) PORT_NAME("F9")
++	PORT_BIT(0x0200, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_STOP) PORT_CHAR('.')
++	PORT_BIT(0x0400, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_SLASH) PORT_CHAR('/') PORT_CHAR('?')
++	PORT_BIT(0x0800, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_L) PORT_CHAR('l') PORT_CHAR('L')
++	PORT_BIT(0x1000, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_COLON) PORT_CHAR(';') PORT_CHAR(':')
++	PORT_BIT(0x2000, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_P) PORT_CHAR('p') PORT_CHAR('P')
++	PORT_BIT(0x4000, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_MINUS) PORT_CHAR('-') PORT_CHAR('_')
++	PORT_BIT(0x8000, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_F10) PORT_NAME("F10")
++
++	PORT_START("row_5")
++	PORT_BIT(0x0004, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_QUOTE) PORT_CHAR('\'') PORT_CHAR('"')
++	PORT_BIT(0x0010, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_OPENBRACE) PORT_CHAR('[') PORT_CHAR('{')
++	PORT_BIT(0x0020, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_EQUALS) PORT_CHAR('=') PORT_CHAR('+')
++	PORT_BIT(0x0040, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_F11) PORT_CODE(KEYCODE_ESC) PORT_NAME("F11")
++	PORT_BIT(0x0080, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_F18) PORT_NAME("F18")
++	PORT_BIT(0x0100, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_RCONTROL) PORT_CODE(KEYCODE_RWIN) PORT_NAME("Compose Character (Right)")
++	PORT_BIT(0x0200, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_RSHIFT) PORT_NAME("Shift (Right)") PORT_CHAR(UCHAR_MAMEKEY(RSHIFT))
++	PORT_BIT(0x0400, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_ENTER) PORT_NAME("Return") PORT_CHAR(13)
++	PORT_BIT(0x0800, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_CLOSEBRACE) PORT_CHAR(']') PORT_CHAR('}')
++	PORT_BIT(0x1000, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_BACKSLASH) PORT_CHAR('\\') PORT_CHAR('|')
++	PORT_BIT(0x4000, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_F12) PORT_NAME("F12")
++	PORT_BIT(0x8000, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_F19) PORT_NAME("F19")
++
++	PORT_START("row_6")
++	PORT_BIT(0x0001, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_DOWN) PORT_NAME("Down") PORT_CHAR(UCHAR_MAMEKEY(DOWN))
++	PORT_BIT(0x0002, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_LEFT) PORT_NAME("Left") PORT_CHAR(UCHAR_MAMEKEY(LEFT))
++	PORT_BIT(0x0004, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_F20) PORT_NAME("F20")
++	PORT_BIT(0x0008, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_UP) PORT_NAME("Up") PORT_CHAR(UCHAR_MAMEKEY(UP))
++	PORT_BIT(0x0010, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_PGUP) PORT_NAME("Remove")
++	PORT_BIT(0x0020, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_DEL) PORT_NAME("Select")
++	PORT_BIT(0x0040, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_BACKSPACE) PORT_NAME("Delete") PORT_CHAR(8)
++	PORT_BIT(0x0080, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_HOME) PORT_NAME("Insert Here")
++	PORT_BIT(0x0200, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_1_PAD) PORT_NAME("Keypad 1")
++	PORT_BIT(0x0400, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_RIGHT) PORT_NAME("Right") PORT_CHAR(UCHAR_MAMEKEY(RIGHT))
++	PORT_BIT(0x0800, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_4_PAD) PORT_NAME("Keypad 4")
++	PORT_BIT(0x1000, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_7_PAD) PORT_NAME("Keypad 7")
++	PORT_BIT(0x2000, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_PGDN) PORT_NAME("Next")
++	PORT_BIT(0x4000, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_INSERT) PORT_NAME("Find")
++	PORT_BIT(0x8000, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_END) PORT_NAME("Prev")
++
++	PORT_START("row_7")
++	PORT_BIT(0x0001, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_0_PAD) PORT_NAME("Keypad 0")
++	PORT_BIT(0x0002, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_DEL_PAD) PORT_NAME("Keypad .")
++	PORT_BIT(0x0004, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_2_PAD) PORT_NAME("Keypad 2")
++	PORT_BIT(0x0008, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_5_PAD) PORT_NAME("Keypad 5")
++	PORT_BIT(0x0010, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_6_PAD) PORT_NAME("Keypad 6")
++	PORT_BIT(0x0020, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_8_PAD) PORT_NAME("Keypad 8")
++	PORT_BIT(0x0040, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_NUMLOCK) PORT_NAME("PF1")
++	PORT_BIT(0x0080, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_SLASH_PAD) PORT_NAME("PF2")
++	PORT_BIT(0x0200, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_ENTER_PAD) PORT_NAME("Keypad Enter")
++	PORT_BIT(0x0400, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_3_PAD) PORT_NAME("Keypad 3")
++	PORT_BIT(0x1000, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_COMMA_PAD) PORT_NAME("Keypad ,")
++	PORT_BIT(0x2000, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_9_PAD) PORT_NAME("Keypad 9")
++	PORT_BIT(0x4000, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_ASTERISK) PORT_NAME("PF3")
++
++	PORT_START("row_8")
++	PORT_BIT(0x0010, IP_ACTIVE_HIGH, IPT_KEYBOARD) PORT_CODE(KEYCODE_MINUS_PAD) PORT_NAME("PF4")
++INPUT_PORTS_END
++
++lk411_device::lk411_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock)
++	: device_t(mconfig, PC_KBD_DEC_LK411, tag, owner, clock)
++	, device_pc_kbd_interface(mconfig, *this)
++	, device_matrix_keyboard_interface(mconfig, *this, "row_0", "row_1", "row_2", "row_3", "row_4", "row_5", "row_6", "row_7", "row_8")
++{
++}
++
++ioport_constructor lk411_device::device_input_ports() const
++{
++	return INPUT_PORTS_NAME(lk411);
++}
++
++void lk411_device::device_start()
++{
++	save_item(NAME(m_state));
++	save_item(NAME(m_bit));
++	save_item(NAME(m_data));
++	save_item(NAME(m_parity));
++	save_item(NAME(m_tx_buf));
++	save_item(NAME(m_tx_head));
++	save_item(NAME(m_tx_tail));
++	save_item(NAME(m_tx_last));
++	save_item(NAME(m_pending));
++	save_item(NAME(m_leds));
++	save_item(NAME(m_rate));
++	save_item(NAME(m_typematic));
++	save_item(NAME(m_make_break));
++
++	set_pc_kbdc_device();
++
++	m_serial = timer_alloc(FUNC(lk411_device::serial), this);
++	m_self_test = timer_alloc(FUNC(lk411_device::self_test), this);
++}
++
++void lk411_device::device_reset()
++{
++	defaults();
++
++	m_tx_head = m_tx_tail = 0;
++	m_tx_last = 0;
++	m_pending = 0;
++	m_state = IDLE;
++
++	// release clock and data lines
++	m_pc_kbdc->data_write_from_kb(1);
++	m_pc_kbdc->clock_write_from_kb(1);
++
++	stop_processing();
++	m_self_test->adjust(attotime::from_msec(300));
++}
++
++TIMER_CALLBACK_MEMBER(lk411_device::self_test)
++{
++	transmit(0xaa);
++
++	reset_key_state();
++	start_processing(attotime::from_hz(1'200));
++}
++
++void lk411_device::defaults()
++{
++	m_leds = 0;
++	m_rate = 0x2b;
++	m_typematic = true;
++	m_make_break = true;
++
++	typematic_stop();
++}
++
++void lk411_device::key_make(u8 row, u8 column)
++{
++	transmit((row << 4) | column);
++
++	if (m_typematic)
++	{
++		// 250ms to 1s delay, 30 to 2 characters a second
++		attotime const delay = attotime::from_msec(250 * (BIT(m_rate, 5, 2) + 1));
++		attotime const interval = attotime::from_hz(240) * ((8 + BIT(m_rate, 0, 3)) << BIT(m_rate, 3, 2));
++
++		typematic_start(row, column, delay, interval);
++	}
++}
++
++void lk411_device::key_repeat(u8 row, u8 column)
++{
++	transmit((row << 4) | column);
++}
++
++void lk411_device::key_break(u8 row, u8 column)
++{
++	if (typematic_is(row, column))
++		typematic_stop();
++
++	if (m_make_break)
++	{
++		transmit(0xf0);
++		transmit((row << 4) | column);
++	}
++}
++
++void lk411_device::transmit(u8 data)
++{
++	unsigned const next = (m_tx_head + 1) % std::size(m_tx_buf);
++	if (next != m_tx_tail)
++	{
++		m_tx_buf[m_tx_head] = data;
++		m_tx_head = next;
++	}
++
++	resume();
++}
++
++void lk411_device::clock_write(int state)
++{
++	// record when the clock signal last changed state
++	m_clock_changed = machine().time();
++
++	resume();
++}
++
++void lk411_device::resume()
++{
++	if (clock_signal() && m_state == IDLE)
++	{
++		// check if receiving a start bit
++		if (!data_signal())
++			m_state = RX_START;
++
++		if (!m_serial->enabled())
++			m_serial->adjust(serial_cycle, 0, serial_cycle);
++	}
++}
++
++TIMER_CALLBACK_MEMBER(lk411_device::serial)
++{
++	// host may inhibit device communication by holding the clock low for 100µs
++	if (!clock_signal() && clock_held(100))
++	{
++		// an interrupted byte will be sent again
++		if (m_state >= TX_START)
++			m_tx_tail = (m_tx_tail + std::size(m_tx_buf) - 1) % std::size(m_tx_buf);
++
++		m_state = IDLE;
++
++		m_pc_kbdc->data_write_from_kb(1);
++		m_pc_kbdc->clock_write_from_kb(1);
++
++		m_serial->enable(false);
++		return;
++	}
++
++	switch (m_state)
++	{
++	case IDLE:
++		if (clock_signal())
++		{
++			if (!data_signal())
++				m_state = RX_START;
++			else if (m_tx_head == m_tx_tail)
++				m_serial->enable(false);
++			else if (clock_held(50))
++				m_state = TX_START;
++		}
++		break;
++
++	case RX_START:
++		if (!data_signal())
++		{
++			m_state = RX_CLOCK_LO0;
++			m_data = 0;
++			m_parity = 1;
++			m_bit = 0;
++		}
++		else
++			m_state = IDLE;
++		break;
++	case RX_CLOCK_LO0:
++		m_state = RX_CLOCK_LO1;
++		m_pc_kbdc->clock_write_from_kb(0);
++		break;
++	case RX_CLOCK_LO1:
++		m_state = RX_CLOCK_HI0;
++		break;
++	case RX_CLOCK_HI0:
++		m_state = RX_CLOCK_HI1;
++		m_pc_kbdc->clock_write_from_kb(1);
++		break;
++	case RX_CLOCK_HI1:
++		switch (m_bit)
++		{
++		case 8: // parity bit
++			m_state = RX_CLOCK_LO0;
++			if (data_signal() != (m_parity & 1))
++				LOGMASKED(LOG_RXTX, "rx parity error data 0x%02x\n", m_data);
++			m_bit++;
++			break;
++		case 9: // acknowledge
++			if (data_signal())
++			{
++				m_state = RX_CLOCK_LO0;
++				m_pc_kbdc->data_write_from_kb(0);
++				m_bit++;
++			}
++			break;
++		case 10: // finished
++			m_state = IDLE;
++			m_pc_kbdc->data_write_from_kb(1);
++			LOGMASKED(LOG_RXTX, "rx data 0x%02x\n", m_data);
++			command(m_data);
++			break;
++		default: // data bit
++			m_state = RX_CLOCK_LO0;
++			m_parity += data_signal();
++			m_data |= (data_signal() << m_bit++);
++			break;
++		}
++		break;
++
++	case TX_START:
++		m_data = m_tx_buf[m_tx_tail];
++		m_tx_tail = (m_tx_tail + 1) % std::size(m_tx_buf);
++		m_parity = 1;
++		m_bit = 0;
++
++		// start bit
++		m_state = TX_CLOCK_LO0;
++		m_pc_kbdc->data_write_from_kb(0);
++		break;
++	case TX_CLOCK_LO0:
++		m_state = TX_CLOCK_LO1;
++		m_pc_kbdc->clock_write_from_kb(0);
++		break;
++	case TX_CLOCK_LO1:
++		m_state = TX_CLOCK_HI0;
++		break;
++	case TX_CLOCK_HI0:
++		m_state = TX_CLOCK_HI1;
++		m_pc_kbdc->clock_write_from_kb(1);
++		break;
++	case TX_CLOCK_HI1:
++		switch (m_bit)
++		{
++		case 8: // parity bit
++			m_state = TX_CLOCK_LO0;
++			m_pc_kbdc->data_write_from_kb(m_parity & 1);
++			m_bit++;
++			break;
++		case 9: // stop bit
++			m_state = TX_CLOCK_LO0;
++			m_pc_kbdc->data_write_from_kb(1);
++			m_bit++;
++			break;
++		case 10: // finished
++			m_state = IDLE;
++			LOGMASKED(LOG_RXTX, "tx data 0x%02x\n", m_data);
++			if (m_data != 0xfe)
++				m_tx_last = m_data;
++			break;
++		default: // data bit
++			m_state = TX_CLOCK_LO0;
++			m_parity += BIT(m_data, m_bit);
++			m_pc_kbdc->data_write_from_kb(BIT(m_data, m_bit));
++			m_bit++;
++			break;
++		}
++		break;
++	}
++}
++
++void lk411_device::command(u8 data)
++{
++	// parameter byte for a previous command
++	if (m_pending && data < 0x80)
++	{
++		switch (m_pending)
++		{
++		case 0xed:
++			LOGMASKED(LOG_COMMAND, "set indicators 0x%02x\n", data);
++			m_leds = data;
++			transmit(0xfa);
++			break;
++		case 0xf0:
++			LOGMASKED(LOG_COMMAND, "select scan code set %d\n", data);
++			transmit(0xfa);
++			if (data == 0)
++				transmit(3);
++			break;
++		case 0xf3:
++			LOGMASKED(LOG_COMMAND, "set typematic 0x%02x\n", data);
++			m_rate = data;
++			transmit(0xfa);
++			break;
++		}
++
++		m_pending = 0;
++		return;
++	}
++
++	m_pending = 0;
++
++	switch (data)
++	{
++	case 0xaf: // sent by the terminals to tell this keyboard from one with a PC layout
++		transmit(0xfa);
++		break;
++	case 0xed: // set indicators
++	case 0xf0: // select scan code set
++	case 0xf3: // set typematic rate/delay
++		m_pending = data;
++		transmit(0xfa);
++		break;
++	case 0xee: // echo
++		transmit(0xee);
++		break;
++	case 0xf2: // read id
++		LOGMASKED(LOG_COMMAND, "read id\n");
++		transmit(0xfa);
++		transmit(0xab);
++		transmit(0x83);
++		break;
++	case 0xf4: // enable
++		reset_key_state();
++		start_processing(attotime::from_hz(1'200));
++		transmit(0xfa);
++		break;
++	case 0xf5: // default disable
++		defaults();
++		stop_processing();
++		transmit(0xfa);
++		break;
++	case 0xf6: // set default
++		defaults();
++		transmit(0xfa);
++		break;
++	case 0xf7: // set all keys typematic
++	case 0xf8: // set all keys make/break
++	case 0xf9: // set all keys make
++	case 0xfa: // set all keys typematic/make/break
++		m_typematic = !BIT(data, 0);
++		m_make_break = !(BIT(data, 0) ^ BIT(data, 1));
++		typematic_stop();
++		transmit(0xfa);
++		break;
++	case 0xfe: // resend
++		transmit(m_tx_last);
++		break;
++	case 0xff: // reset
++		LOGMASKED(LOG_COMMAND, "reset\n");
++		defaults();
++		m_tx_head = m_tx_tail = 0;
++		transmit(0xfa);
++		stop_processing();
++		m_self_test->adjust(attotime::from_msec(300));
++		break;
++	default:
++		LOGMASKED(LOG_COMMAND, "unknown command 0x%02x\n", data);
++		transmit(0xfe);
++		break;
++	}
++}
+diff --git a/src/devices/bus/pc_kbd/lk411.h b/src/devices/bus/pc_kbd/lk411.h
+new file mode 100644
+index 00000000..bc2a6ccc
+--- /dev/null
++++ b/src/devices/bus/pc_kbd/lk411.h
+@@ -0,0 +1,87 @@
++// license:BSD-3-Clause
++// copyright-holders:Patrick Mackinlay, David Leadbeater
++#ifndef MAME_BUS_PC_KBD_LK411_H
++#define MAME_BUS_PC_KBD_LK411_H
++
++#pragma once
++
++#include "pc_kbdc.h"
++
++#include "machine/keyboard.h"
++
++class lk411_device
++	: public device_t
++	, public device_pc_kbd_interface
++	, protected device_matrix_keyboard_interface<9U>
++{
++public:
++	lk411_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock);
++
++protected:
++	// device_t overrides
++	virtual void device_start() override ATTR_COLD;
++	virtual void device_reset() override ATTR_COLD;
++	virtual ioport_constructor device_input_ports() const override ATTR_COLD;
++
++	// device_pc_kbd_interface overrides
++	virtual void clock_write(int state) override;
++
++	// device_matrix_keyboard_interface overrides
++	virtual void key_make(u8 row, u8 column) override;
++	virtual void key_repeat(u8 row, u8 column) override;
++	virtual void key_break(u8 row, u8 column) override;
++
++private:
++	bool clock_held(unsigned usec) const { return (machine().time() - m_clock_changed) >= attotime::from_usec(usec); }
++
++	void resume();
++	TIMER_CALLBACK_MEMBER(serial);
++	TIMER_CALLBACK_MEMBER(self_test);
++	void command(u8 data);
++	void defaults();
++	void transmit(u8 data);
++
++	emu_timer *m_serial;
++	emu_timer *m_self_test;
++
++	attotime m_clock_changed;
++
++	// serial state
++	enum serial_state : unsigned
++	{
++		IDLE,
++
++		RX_START,
++		RX_CLOCK_LO0,
++		RX_CLOCK_LO1,
++		RX_CLOCK_HI0,
++		RX_CLOCK_HI1,
++
++		TX_START,
++		TX_CLOCK_LO0,
++		TX_CLOCK_LO1,
++		TX_CLOCK_HI0,
++		TX_CLOCK_HI1,
++	}
++	m_state;
++	unsigned m_bit;
++	u8 m_data;
++	unsigned m_parity;
++
++	// transmit queue
++	u8 m_tx_buf[32];
++	unsigned m_tx_head;
++	unsigned m_tx_tail;
++	u8 m_tx_last;
++
++	// settings
++	u8 m_pending; // command waiting for its parameter byte
++	u8 m_leds;
++	u8 m_rate;
++	bool m_typematic;
++	bool m_make_break;
++};
++
++DECLARE_DEVICE_TYPE(PC_KBD_DEC_LK411, lk411_device)
++
++#endif // MAME_BUS_PC_KBD_LK411_H
+diff --git a/src/devices/video/bt48x.cpp b/src/devices/video/bt48x.cpp
+index eb4f9db7..4ec5cbdc 100644
+--- a/src/devices/video/bt48x.cpp
++++ b/src/devices/video/bt48x.cpp
+@@ -123,8 +123,26 @@ uint8_t bt481_device::palette_r()
+ {
+ 	LOGMASKED(LOG_ACCESS, "palette_r (index %02x)\n", m_addr);
+ 
+-	uint32_t color = pen_color(m_addr);
+-	return color >> (2 - m_addr_rgb);
++	const rgb_t color = pen_color(m_addr);
++	uint8_t data;
++
++	switch (m_addr_rgb)
++	{
++	case 0: data = color.r(); break;
++	case 1: data = color.g(); break;
++	default: data = color.b(); break;
++	}
++
++	if (!machine().side_effects_disabled())
++	{
++		// address increments after the blue component is read
++		if (m_addr_rgb == 2)
++			m_addr++;
++
++		m_addr_rgb = (m_addr_rgb + 1) % 3;
++	}
++
++	return data;
+ }
+ 
+ void bt481_device::palette_w(uint8_t data)
+diff --git a/src/emu/xtal.cpp b/src/emu/xtal.cpp
+index e388ecc1..75541bfe 100644
+--- a/src/emu/xtal.cpp
++++ b/src/emu/xtal.cpp
+@@ -473,6 +473,7 @@ const double XTAL::known_xtals[] = {
+ 	 38'808'000, // 38.808_MHz_XTAL        Namco System 21 video board (Winning Run)
+ 	 38'863'630, // 38.86363_MHz_XTAL      Sharp X68000 15.98kHz video
+ 	 39'321'600, // 39.3216_MHz_XTAL       Sun 2/120
++	 39'629'000, // 39.629_MHz_XTAL        DEC VT525
+ 	 39'710'000, // 39.71_MHz_XTAL         Wyse WY-60 132-column display clock
+ 	 40'000'000, // 40_MHz_XTAL            -
+ 	 40'210'000, // 40.21_MHz_XTAL         Fairlight CMI IIx
+diff --git a/src/mame/dec/vt520.cpp b/src/mame/dec/vt520.cpp
+index 22f04488..4d15a8cd 100644
+--- a/src/mame/dec/vt520.cpp
++++ b/src/mame/dec/vt520.cpp
+@@ -12,10 +12,132 @@
+ #include "cpu/mcs51/i80c51.h"
+ #include "cpu/mcs51/i80c52.h"
+ //#include "machine/mc68681.h"
++#include "bus/pc_kbd/lk411.h"
++#include "bus/pc_kbd/pc_kbdc.h"
++#include "bus/rs232/rs232.h"
+ #include "machine/ram.h"
++#include "machine/i2cmem.h"
++#include "video/bt48x.h"
+ #include "emupal.h"
++#include "diserial.h"
+ #include "screen.h"
+ 
++#define LOG_IO (1U << 1)
++#define LOG_KBD (1U << 2)
++
++//#define VERBOSE (LOG_IO | LOG_KBD)
++#include "logmacro.h"
++
++#include <bit>
++
++
++namespace {
++
++// serial port of the VT525 gate array: line side only, the register interface is in the driver
++class vt525_uart_device : public device_t, public device_serial_interface
++{
++public:
++	vt525_uart_device(const machine_config &mconfig, const char *tag, device_t *owner, uint32_t clock = 0);
++
++	auto txd_callback() { return m_txd_cb.bind(); }
++	auto rx_callback() { return m_rx_cb.bind(); }
++	auto tx_empty_callback() { return m_tx_empty_cb.bind(); }
++
++	void set_format(uint8_t mode, uint8_t speed);
++	void set_loopback(bool state);
++	void transmit(uint8_t data) { transmit_register_setup(data); }
++	bool tx_empty() const { return is_transmit_register_empty(); }
++	void rxd_w(int state);
++
++protected:
++	virtual void device_start() override ATTR_COLD;
++	virtual void device_reset() override ATTR_COLD;
++
++	virtual void tra_callback() override;
++	virtual void tra_complete() override { m_tx_empty_cb(1); }
++	virtual void rcv_complete() override;
++
++private:
++	devcb_write_line m_txd_cb;
++	devcb_write8 m_rx_cb;
++	devcb_write_line m_tx_empty_cb;
++
++	bool m_loopback = false;
++	int m_rxd = 1;
++};
++
++} // anonymous namespace
++
++DEFINE_DEVICE_TYPE_PRIVATE(VT525_UART, vt525_uart_device, vt525_uart_device, "vt525_uart", "DEC VT525 gate array serial port")
++
++vt525_uart_device::vt525_uart_device(const machine_config &mconfig, const char *tag, device_t *owner, uint32_t clock) :
++	device_t(mconfig, VT525_UART, tag, owner, clock),
++	device_serial_interface(mconfig, *this),
++	m_txd_cb(*this),
++	m_rx_cb(*this),
++	m_tx_empty_cb(*this)
++{
++}
++
++void vt525_uart_device::device_start()
++{
++	save_item(NAME(m_loopback));
++	save_item(NAME(m_rxd));
++}
++
++void vt525_uart_device::device_reset()
++{
++	m_loopback = false;
++	set_format(0x21, 0x66);
++	transmit_register_reset();
++	receive_register_reset();
++	m_txd_cb(1);
++}
++
++// speed: receive rate in the high nibble, transmit rate in the low nibble
++// mode: bit 0 = 8 data bits; bit 4 = parity enable, bits 2-3 = parity type (order is a guess); other bits unknown
++void vt525_uart_device::set_format(uint8_t mode, uint8_t speed)
++{
++	static const int rates[16] = { 300, 600, 1200, 2400, 4800, 9600, 19200, 38400, 57600, 76800, 115200, 9600, 9600, 9600, 9600, 9600 };
++	static const parity_t parity[4] = { PARITY_EVEN, PARITY_ODD, PARITY_MARK, PARITY_SPACE };
++
++	set_data_frame(1, BIT(mode, 0) ? 8 : 7, BIT(mode, 4) ? parity[BIT(mode, 2, 2)] : PARITY_NONE, STOP_BITS_1);
++	set_rcv_rate(rates[speed >> 4]);
++	set_tra_rate(rates[speed & 0x0f]);
++}
++
++void vt525_uart_device::set_loopback(bool state)
++{
++	if (state != m_loopback)
++	{
++		m_loopback = state;
++		if (state)
++			m_txd_cb(1);
++		rx_w(state ? 1 : m_rxd);
++	}
++}
++
++void vt525_uart_device::rxd_w(int state)
++{
++	m_rxd = state;
++	if (!m_loopback)
++		rx_w(state);
++}
++
++void vt525_uart_device::tra_callback()
++{
++	const int bit = transmit_register_get_data_bit();
++	if (m_loopback)
++		rx_w(bit);
++	else
++		m_txd_cb(bit);
++}
++
++void vt525_uart_device::rcv_complete()
++{
++	receive_register_extract();
++	m_rx_cb(get_received_char());
++}
+ 
+ namespace {
+ 
+@@ -42,6 +164,116 @@ private:
+ 	void vt520_mem(address_map &map) ATTR_COLD;
+ };
+ 
++class vt525_state : public driver_device
++{
++public:
++	vt525_state(const machine_config &mconfig, device_type type, const char *tag) :
++		driver_device(mconfig, type, tag),
++		m_maincpu(*this, "maincpu"),
++		m_rombank(*this, "rombank"),
++		m_ramdac(*this, "ramdac"),
++		m_eeprom(*this, "eeprom"),
++		m_uart(*this, "uart%u", 1U),
++		m_rs232(*this, "comm%u", 1U),
++		m_kbdc(*this, "kbd"),
++		m_screen(*this, "screen"),
++		m_ram(*this, "ram", 0x200000, ENDIANNESS_LITTLE),
++		m_cells(*this, "cells", 4 * 256 * 256 * CELL_SIZE, ENDIANNESS_LITTLE)
++	{ }
++
++	void vt525(machine_config &config);
++
++protected:
++	virtual void machine_start() override ATTR_COLD;
++	virtual void machine_reset() override ATTR_COLD;
++
++private:
++	void mem_map(address_map &map) ATTR_COLD;
++	void data_map(address_map &map) ATTR_COLD;
++
++	uint8_t p1_r();
++	void p1_w(uint8_t data);
++
++	uint8_t ram_r(uint32_t address);
++	uint32_t low_ram_address(offs_t offset) const;
++	uint8_t low_ram_r(offs_t offset);
++	void low_ram_w(offs_t offset, uint8_t data);
++	uint8_t paged_ram_r(offs_t offset);
++	void paged_ram_w(offs_t offset, uint8_t data);
++	void ram_page_w(uint8_t data);
++
++	void mover_reg_w(offs_t offset, uint8_t data);
++	void mover_command_w(uint8_t data);
++	void cell_command(uint8_t data);
++	uint8_t mover_data_r();
++
++	void vblank_w(int state);
++	void update_int0();
++	void update_int1();
++	uint8_t uart_r(unsigned port, unsigned reg);
++	void uart_w(unsigned port, unsigned reg, uint8_t data);
++	void uart_rx(unsigned port, uint8_t data);
++
++	uint8_t asic_r(offs_t offset);
++	void asic_w(offs_t offset, uint8_t data);
++
++	uint8_t kbd_status_r();
++	void kbd_status_w(uint8_t data);
++	uint8_t kbd_data_r();
++	void kbd_data_w(uint8_t data);
++	void kbd_clock_w(int state);
++	TIMER_CALLBACK_MEMBER(kbd_tx_start);
++	TIMER_CALLBACK_MEMBER(t0_tick);
++
++	uint32_t screen_update(screen_device &screen, bitmap_rgb32 &bitmap, const rectangle &cliprect);
++
++	required_device<i80c32_device> m_maincpu;
++	required_memory_bank m_rombank;
++	required_device<bt481_device> m_ramdac;
++	required_device<i2cmem_device> m_eeprom;
++	required_device_array<vt525_uart_device, 3> m_uart;
++	required_device_array<rs232_port_device, 3> m_rs232;
++	required_device<pc_kbdc_device> m_kbdc;
++	required_device<screen_device> m_screen;
++
++	memory_share_creator<uint8_t> m_ram;
++	enum : unsigned { CELL_CHAR, CELL_ATTR, CELL_RENDITION, CELL_COLOR, CELL_SIZE_ATTR, CELL_HALF, CELL_SIZE = 8 };
++
++	memory_share_creator<uint8_t> m_cells;
++	uint8_t m_p1 = 0xff;
++	uint8_t m_ram_page = 0;
++	uint8_t m_ram_latch = 0;
++
++	uint8_t m_mover_regs[8] = { };
++	uint8_t m_mover_data = 0;
++	uint8_t m_regs[0x80] = { };
++
++	enum : unsigned
++	{
++		UART_MODE = 0, UART_SPEED, UART_COMMAND, UART_TX_DATA, UART_CONTROL, UART_INT, UART_THRESHOLD,
++		UART_RING_BASE, UART_RING_MASK, UART_MODEM, UART_STATUS, UART_MODEM_CHANGE, UART_EXTRA, UART_REGS
++	};
++	struct
++	{
++		uint8_t regs[UART_REGS] = { };
++		uint16_t wptr = 0;
++		uint16_t count = 0;
++		uint8_t rx_event = 0;
++		uint8_t level_event = 0;
++	} m_uart_state[3];
++	int8_t m_uart_decode[0x80];
++	bool m_vblank_int = false;
++
++	emu_timer *m_kbd_tx_timer = nullptr;
++	emu_timer *m_t0_timer = nullptr;
++	uint8_t m_kbd_status = 0;
++	uint8_t m_kbd_rx_data = 0;
++	uint16_t m_kbd_shift = 0;
++	uint8_t m_kbd_bits = 0;
++	bool m_kbd_tx = false;
++	bool m_kbd_inhibit = false;
++};
++
+ 
+ void vt520_state::vt520_mem(address_map &map)
+ {
+@@ -133,6 +365,566 @@ void vt520_state::vt520(machine_config &config)
+ 
+ /**************************************************************************************************************
+ 
++DEC VT525
++
++Logic board 54-23446-01, PCB etch 5023445-01.
++Chips: P80C32IBPN (E1), TC160G41AF gate array (E4), 3x M5M44256BJ-7 (E7, E9, E22), 24C164 (E8),
++       Bt481AKPJ110 (E29), 23-011ED-00 512K mask ROM (E23), unpopulated DIP-32 (E6)
++Crystal: 39.629MHz (Y2), divided by two in the gate array for the CPU
++
++P1.4-P1.6 are latched by ALE to ROM A16-A18.
++
++Video timing measured on hardware: 1045 dot clocks per line, 520 lines per frame.
++
++Gate array registers are at 7f80-7fff in data space.  The firmware keeps copies of write-only
++registers in RAM 0x80 below, and loads some of them into the gate array from the vertical
++interrupt.
++
++RAM is addressed linearly by the gate array's block mover.  The page register supplies linear
++address bits 15 and up for 8000-ffff.  0000-7f7f is taken to be linear 20000-27f7f: the
++firmware's power-up RAM clear skips that range, and the default page (05) puts linear 28000 at
++8000.
++
++INT0: keyboard byte received, vertical interrupt (status and acknowledge at 7ffb).
++
++***************************************************************************************************************/
++
++void vt525_state::mem_map(address_map &map)
++{
++	map(0x0000, 0xffff).bankr(m_rombank);
++}
++
++void vt525_state::data_map(address_map &map)
++{
++	map(0x0000, 0x7f7f).rw(FUNC(vt525_state::low_ram_r), FUNC(vt525_state::low_ram_w));
++	map(0x7f80, 0x7fff).rw(FUNC(vt525_state::asic_r), FUNC(vt525_state::asic_w));
++	map(0x7fa0, 0x7fa7).m(m_ramdac, FUNC(bt481_device::map));
++	map(0x7fb6, 0x7fb6).w(FUNC(vt525_state::ram_page_w));
++	map(0x7fc0, 0x7fc7).w(FUNC(vt525_state::mover_reg_w));
++	map(0x7fc9, 0x7fc9).w(FUNC(vt525_state::mover_command_w));
++	map(0x7fd6, 0x7fd6).r(FUNC(vt525_state::mover_data_r));
++	map(0x7ff8, 0x7ff8).w(FUNC(vt525_state::kbd_data_w));
++	map(0x7ffa, 0x7ffa).r(FUNC(vt525_state::kbd_data_r));
++	map(0x7ffb, 0x7ffb).rw(FUNC(vt525_state::kbd_status_r), FUNC(vt525_state::kbd_status_w));
++	map(0x8000, 0xffff).rw(FUNC(vt525_state::paged_ram_r), FUNC(vt525_state::paged_ram_w));
++}
++
++// P1.0 = gate array ready, P1.1 = EEPROM SCL, P1.2 = EEPROM SDA, P1.4-6 = ROM A16-A18
++uint8_t vt525_state::p1_r()
++{
++	// TODO: P1.0 is always ready; gate array commands take no time
++	return (m_p1 & 0xfa) | 0x01 | ((BIT(m_p1, 2) && m_eeprom->read_sda()) ? 0x04 : 0x00) | 0x08;
++}
++
++void vt525_state::p1_w(uint8_t data)
++{
++	m_p1 = data;
++	m_rombank->set_entry(BIT(data, 4, 3));
++	m_eeprom->write_scl(BIT(data, 1));
++	m_eeprom->write_sda(BIT(data, 2));
++}
++
++// RAM reads return the byte fetched by the previous read and start the fetch for this address
++uint8_t vt525_state::ram_r(uint32_t address)
++{
++	const uint8_t fetched = BIT(m_ram_page, 7) ? 0xff : m_ram[address]; // ROM cartridge mapped into data space
++	if (machine().side_effects_disabled())
++		return fetched;
++
++	const uint8_t data = m_ram_latch;
++	m_ram_latch = fetched;
++	return data;
++}
++
++// 0000-0fff shows the two 2K pages selected by 7fbb (session data) and 1000-17ff the page selected by 7fbf (port data)
++uint32_t vt525_state::low_ram_address(offs_t offset) const
++{
++	if (offset < 0x1000)
++		offset += m_regs[0x3b] << 11;
++	else if (offset < 0x1800)
++		offset += (m_regs[0x3f] << 11) - 0x1000;
++	return 0x20000 | (offset & 0x7fff);
++}
++
++uint8_t vt525_state::low_ram_r(offs_t offset)
++{
++	return ram_r(low_ram_address(offset));
++}
++
++void vt525_state::low_ram_w(offs_t offset, uint8_t data)
++{
++	m_ram[low_ram_address(offset)] = data;
++}
++
++// TODO: the page register is 6 bits wide here (2MB); the board only has 3x 256Kx4 DRAM
++uint8_t vt525_state::paged_ram_r(offs_t offset)
++{
++	return ram_r((uint32_t(m_ram_page & 0x3f) << 15) | offset);
++}
++
++void vt525_state::paged_ram_w(offs_t offset, uint8_t data)
++{
++	if (!BIT(m_ram_page, 7))
++	{
++		m_ram[(uint32_t(m_ram_page & 0x3f) << 15) | offset] = data;
++	}
++}
++
++void vt525_state::ram_page_w(uint8_t data)
++{
++	m_ram_page = data;
++}
++
++// block mover: source and destination are linear RAM addresses packed 7+8+n bits, count is negated
++void vt525_state::mover_reg_w(offs_t offset, uint8_t data)
++{
++	m_mover_regs[offset] = data;
++}
++
++void vt525_state::mover_command_w(uint8_t data)
++{
++	uint32_t src = (m_mover_regs[0] & 0x7f) | (m_mover_regs[1] << 7) | (m_mover_regs[2] << 15);
++	uint32_t dst = (m_mover_regs[3] & 0x7f) | (m_mover_regs[4] << 7) | (m_mover_regs[5] << 15);
++	unsigned count = -(m_mover_regs[6] | (m_mover_regs[7] << 8)) & 0xffff;
++
++	if (data != 0x13 && data != 0x03)
++	{
++		cell_command(data);
++		return;
++	}
++
++	// TODO: takes no time; the firmware waits for P1.0 before issuing a command
++	LOGMASKED(LOG_IO, "%s: mover %02x src %06x dst %06x count %04x\n", machine().describe_context(), data, src, dst, count);
++	// 13h counts the addresses up, 03h down (used to move overlapping data towards higher addresses)
++	const int step = BIT(data, 4) ? 1 : -1;
++	for ( ; count; count--, src += step, dst += step)
++	{
++		m_mover_data = m_ram[src & 0x1fffff];
++		m_ram[dst & 0x1fffff] = m_mover_data;
++	}
++}
++
++// cell commands address display memory by context (B2 bits 1-2), row (C4, in units of two scanlines) and column (C3)
++void vt525_state::cell_command(uint8_t data)
++{
++	const unsigned ctx = BIT(m_regs[0x32], 1, 2);
++	const unsigned row = m_mover_regs[4];
++	unsigned col = m_mover_regs[3];
++	unsigned count = -m_mover_regs[6] & 0xff;
++	if (!count)
++		count = 0x100;
++
++	LOGMASKED(LOG_IO, "%s: cell command %02x bank %d b2 %02x c0-c7 %02x %02x %02x %02x %02x %02x %02x %02x cd-cf %02x %02x %02x\n", machine().describe_context(), data, m_rombank->entry(), m_regs[0x32],
++			m_mover_regs[0], m_mover_regs[1], m_mover_regs[2], m_mover_regs[3], m_mover_regs[4], m_mover_regs[5], m_mover_regs[6], m_mover_regs[7], m_regs[0x4d], m_regs[0x4e], m_regs[0x4f]);
++
++	switch (data)
++	{
++	case 0x9c: // write character C0 with attributes C1, rendition CD, line size CE and colours CF
++	case 0x9e: // erase
++		for (unsigned half = 0; count && col < 0x100; count--, col++, half ^= 1)
++		{
++			uint8_t *const cell = &m_cells[((ctx * 256 + row) * 256 + col) * CELL_SIZE];
++			cell[CELL_CHAR] = (data == 0x9c) ? m_mover_regs[0] : 0x00;
++			cell[CELL_ATTR] = (data == 0x9c) ? m_mover_regs[1] : 0x00;
++			cell[CELL_RENDITION] = m_regs[0x4d];
++			cell[CELL_COLOR] = m_regs[0x4f];
++			cell[CELL_SIZE_ATTR] = m_regs[0x4e];
++			cell[CELL_HALF] = half; // a double width character is written as two cells
++		}
++		break;
++
++	default:
++		logerror("%s: unknown cell command %02x\n", machine().describe_context(), data);
++		break;
++	}
++}
++
++uint8_t vt525_state::mover_data_r()
++{
++	return m_mover_data;
++}
++
++void vt525_state::vblank_w(int state)
++{
++	if (state)
++	{
++		m_vblank_int = true;
++		update_int0();
++	}
++}
++
++void vt525_state::update_int0()
++{
++	m_maincpu->set_input_line(MCS51_INT0_LINE, (m_vblank_int || BIT(m_kbd_status, 1)) ? ASSERT_LINE : CLEAR_LINE);
++}
++
++void vt525_state::update_int1()
++{
++	bool state = false;
++	for (unsigned port = 0; port < 3; port++)
++		if (uart_r(port, UART_INT))
++			state = true;
++	m_maincpu->set_input_line(MCS51_INT1_LINE, state ? ASSERT_LINE : CLEAR_LINE);
++}
++
++uint8_t vt525_state::uart_r(unsigned port, unsigned reg)
++{
++	auto &uart = m_uart_state[port];
++	switch (reg)
++	{
++	case UART_INT:
++		// bit 1 = receive ring filled to the threshold, bit 2 = receive ring drained, bit 3 = transmitter empty
++		return (uart.level_event | (m_uart[port]->tx_empty() ? 0x08 : 0x00)) & uart.regs[UART_INT];
++
++	case UART_STATUS:
++		// bit 6 = receive ring not empty, bit 7 = character received (wakes the idle loop)
++		// TODO: bit 4 is polled by the timer interrupt and makes the firmware send XOFF
++		return (uart.count ? 0x40 : 0x00) | uart.rx_event;
++
++	default:
++		return 0x00;
++	}
++}
++
++void vt525_state::uart_w(unsigned port, unsigned reg, uint8_t data)
++{
++	auto &uart = m_uart_state[port];
++	if (reg != UART_STATUS)
++		uart.regs[reg] = data;
++
++	switch (reg)
++	{
++	case UART_MODE:
++	case UART_SPEED:
++		m_uart[port]->set_format(uart.regs[UART_MODE], uart.regs[UART_SPEED]);
++		break;
++
++	case UART_COMMAND:
++		if (data != 0x03)
++		{
++			uart.wptr = 0;
++			uart.count = 0;
++			uart.rx_event = 0;
++			uart.level_event = 0;
++		}
++		break;
++
++	case UART_TX_DATA:
++		// in loopback the transmitter only runs with control bit 0 set (RTS looped back to CTS?)
++		if (!BIT(uart.regs[UART_CONTROL], 7) || BIT(uart.regs[UART_CONTROL], 0))
++			m_uart[port]->transmit(data);
++		break;
++
++	case UART_CONTROL:
++		m_uart[port]->set_loopback(BIT(data, 7));
++		break;
++
++	case UART_STATUS:
++		// TODO: the level units (16 characters) and the use of the extra register as the low level are guesses
++		if (BIT(data, 3) && uart.count)
++		{
++			uart.count--;
++			if (uart.count == uart.regs[UART_EXTRA] * 16)
++				uart.level_event |= 0x04;
++		}
++		uart.rx_event &= ~data;
++		uart.level_event &= ~data;
++		break;
++	}
++	update_int1();
++}
++
++// received characters go into a ring in low RAM; the firmware reads them there and acknowledges each one
++void vt525_state::uart_rx(unsigned port, uint8_t data)
++{
++	auto &uart = m_uart_state[port];
++	LOGMASKED(LOG_IO, "uart %u rx %02x (command %02x count %u)\n", port, data, uart.regs[UART_COMMAND], uart.count);
++	if (uart.regs[UART_COMMAND] != 0x03)
++		return;
++
++	const uint16_t size = ((~uart.regs[UART_RING_MASK] & 0xff) << 8) | 0xff;
++	uart.wptr = (uart.wptr + 1) & size;
++	m_ram[0x20000 | (((uart.regs[UART_RING_BASE] << 8) + uart.wptr) & 0x7fff)] = data;
++	if (uart.count <= size)
++		uart.count++;
++	uart.rx_event = 0x80;
++	if (uart.regs[UART_THRESHOLD] && uart.count == uart.regs[UART_THRESHOLD] * 16)
++		uart.level_event |= 0x02;
++	update_int1();
++}
++
++uint8_t vt525_state::asic_r(offs_t offset)
++{
++	if (m_uart_decode[offset] >= 0)
++		return uart_r(m_uart_decode[offset] >> 4, m_uart_decode[offset] & 0x0f);
++
++	if (!machine().side_effects_disabled())
++		LOGMASKED(LOG_IO, "%s: asic_r %02x\n", machine().describe_context(), offset);
++	return 0x00;
++}
++
++void vt525_state::asic_w(offs_t offset, uint8_t data)
++{
++	LOGMASKED(LOG_IO, "%s: asic_w %02x = %02x\n", machine().describe_context(), offset, data);
++	m_regs[offset] = data;
++	if (m_uart_decode[offset] >= 0)
++		uart_w(m_uart_decode[offset] >> 4, m_uart_decode[offset] & 0x0f, data);
++}
++
++// status: bit 1 = keyboard byte received, bits 2-3 = keyboard receive error, bit 4 = vertical interrupt,
++// bit 5 = keyboard clock line, bit 6 = keyboard byte sent; bits 1-4 are cleared by writing 1
++uint8_t vt525_state::kbd_status_r()
++{
++	return m_kbd_status | (m_vblank_int ? 0x10 : 0) | (m_kbdc->clock_signal() << 5);
++}
++
++void vt525_state::kbd_status_w(uint8_t data)
++{
++	m_kbd_status &= ~(data & 0x0e);
++	if (BIT(data, 4))
++		m_vblank_int = false;
++	update_int0();
++}
++
++uint8_t vt525_state::kbd_data_r()
++{
++	return m_kbd_rx_data;
++}
++
++void vt525_state::kbd_data_w(uint8_t data)
++{
++	LOGMASKED(LOG_KBD, "kbd tx %02x\n", data);
++
++	// start, 8 data, odd parity, stop
++	m_kbd_status &= ~0x40;
++	m_kbd_shift = (data << 1) | ((std::popcount(data) & 1) ? 0 : 0x200) | 0x400;
++	m_kbd_bits = 0;
++	m_kbd_tx = true;
++	m_kbd_inhibit = true;
++
++	// request to send: hold clock low, then pull data low and release clock
++	m_kbdc->clock_write_from_mb(0);
++	m_kbd_tx_timer->adjust(attotime::from_usec(150));
++}
++
++// Timer 0 counts pulses on T0 and interrupts every 234. The firmware's time of day clock takes 2992 interrupts
++// as a minute, so T0 runs at about 11.67kHz. TODO: its source is unknown; 4/13 of the line rate fits.
++TIMER_CALLBACK_MEMBER(vt525_state::t0_tick)
++{
++	m_maincpu->set_input_line(MCS51_T0_LINE, ASSERT_LINE);
++	m_maincpu->set_input_line(MCS51_T0_LINE, CLEAR_LINE);
++}
++
++TIMER_CALLBACK_MEMBER(vt525_state::kbd_tx_start)
++{
++	m_kbdc->data_write_from_mb(0);
++	m_kbdc->clock_write_from_mb(1);
++	m_kbd_inhibit = false;
++}
++
++void vt525_state::kbd_clock_w(int state)
++{
++	if (state || m_kbd_inhibit)
++		return;
++
++	if (m_kbd_tx)
++	{
++		if (m_kbd_bits < 10)
++		{
++			m_kbd_bits++;
++			m_kbdc->data_write_from_mb(BIT(m_kbd_shift, m_kbd_bits));
++		}
++		else
++		{
++			// keyboard acknowledges
++			m_kbd_tx = false;
++			m_kbd_status |= 0x40;
++			m_kbd_shift = 0;
++			m_kbd_bits = 0;
++		}
++	}
++	else
++	{
++		m_kbd_shift |= m_kbdc->data_signal() << m_kbd_bits;
++		if (++m_kbd_bits == 11)
++		{
++			m_kbd_rx_data = m_kbd_shift >> 1;
++			m_kbd_status |= 0x02;
++			update_int0();
++			LOGMASKED(LOG_KBD, "kbd rx %02x\n", m_kbd_rx_data);
++			m_kbd_shift = 0;
++			m_kbd_bits = 0;
++		}
++	}
++}
++
++uint32_t vt525_state::screen_update(screen_device &screen, bitmap_rgb32 &bitmap, const rectangle &cliprect)
++{
++	const uint8_t *const lines = &m_ram[0x27e00 | (BIT(m_regs[0x31], 1) << 7)];
++	const unsigned ctx = (m_regs[0x3b] / 3) & 3;
++	// B8 bits 0-3 = scanlines per row - 1 (16, 10 or 8), bit 4 = 132 columns of 6 pixels (the firmware loads fonts to suit)
++	const unsigned height = (m_regs[0x38] & 0x0f) + 1;
++	const unsigned width = BIT(m_regs[0x38], 4) ? 6 : 10;
++	const unsigned columns = BIT(m_regs[0x38], 4) ? 132 : 80;
++	const bool blink = BIT(screen.frame_number(), 5);
++
++	// TODO: the firmware also loads RAMDAC entries 10-1f (the same colours, dimmer), 20-3f and 40-7f; what selects them is unknown
++	auto const pen =
++			[this] (unsigned index)
++			{
++				const rgb_t color = m_ramdac->pixel_select(index);
++				return rgb_t(pal6bit(color.r()), pal6bit(color.g()), pal6bit(color.b()));
++			};
++
++	bitmap.fill(rgb_t::black(), cliprect);
++	for (unsigned line = 0; line < 0x40 && (line + 1) * height <= 480; line++)
++	{
++		const uint8_t lattr = lines[0x40 + line];
++		const uint8_t *const row = &m_cells[(ctx * 256 + lines[line]) * 256 * CELL_SIZE];
++		for (unsigned r = 0; r < height; r++)
++		{
++			const int y = line * height + r;
++			if (y < cliprect.top() || y > cliprect.bottom())
++				continue;
++			uint32_t *dest = &bitmap.pix(y);
++			for (unsigned col = 0; col < columns; col++)
++			{
++				const uint8_t *const cell = &row[col * CELL_SIZE];
++				const uint8_t code = cell[CELL_CHAR];
++				const uint8_t rend = cell[CELL_RENDITION];
++				const uint8_t size = cell[CELL_SIZE_ATTR];
++				rgb_t fg = pen(cell[CELL_COLOR] >> 4);
++				rgb_t bg = pen(cell[CELL_COLOR] & 0x0f);
++				if (BIT(rend, 5))
++					std::swap(fg, bg);
++
++				// CE: bit 0 = double height, bit 1 = double width, bit 2 = bottom half
++				const unsigned gr = BIT(size, 0) ? ((r + (BIT(size, 2) ? height : 0)) / 2) : r;
++				const unsigned gcol = code >> 5;
++				const uint32_t addr = 0x10000 + BIT(code, 3, 2) * 0x4000 + (code & 7) * 0x800 + gr * 0x80;
++				unsigned bits = m_ram[addr + gcol] | (((m_ram[addr + 0x50 + gcol / 2] >> ((gcol & 1) * 4)) & 3) << 8);
++				if (BIT(rend, 4) && r == height - 2) // TODO: underline position
++					bits = 0x3ff;
++				else if (BIT(size, 1))
++					bits &= (1U << width) - 1;
++				if (BIT(rend, 6) && blink)
++					bits = 0;
++				for (unsigned x = 0; x < width; x++)
++				{
++					const unsigned gx = BIT(size, 1) ? ((x + cell[CELL_HALF] * width) / 2) : x;
++					*dest++ = BIT(bits, gx) ? fg : bg;
++				}
++			}
++		}
++		if (BIT(lattr, 6))
++			break;
++	}
++	return 0;
++}
++
++void vt525_state::machine_start()
++{
++	m_rombank->configure_entries(0, 8, memregion("maincpu")->base(), 0x10000);
++
++	m_kbd_tx_timer = timer_alloc(FUNC(vt525_state::kbd_tx_start), this);
++	m_t0_timer = timer_alloc(FUNC(vt525_state::t0_tick), this);
++
++	save_item(NAME(m_p1));
++	save_item(NAME(m_ram_page));
++	save_item(NAME(m_ram_latch));
++	save_item(NAME(m_mover_regs));
++	save_item(NAME(m_mover_data));
++	save_item(NAME(m_regs));
++	save_item(STRUCT_MEMBER(m_uart_state, regs));
++	save_item(STRUCT_MEMBER(m_uart_state, wptr));
++	save_item(STRUCT_MEMBER(m_uart_state, count));
++	save_item(STRUCT_MEMBER(m_uart_state, rx_event));
++	save_item(STRUCT_MEMBER(m_uart_state, level_event));
++
++	// Comm1: 7feb-7ff5, 7fdb, 7fd9; Comm2: 7f90-7f9c; Comm3: 7fe0-7fea, 7fda, 7fd8
++	static const uint8_t comm1[UART_REGS] = { 0x6b, 0x6c, 0x6d, 0x6e, 0x6f, 0x70, 0x71, 0x72, 0x73, 0x74, 0x75, 0x5b, 0x59 };
++	static const uint8_t comm2[UART_REGS] = { 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x17 };
++	static const uint8_t comm3[UART_REGS] = { 0x60, 0x61, 0x62, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69, 0x6a, 0x5a, 0x58 };
++	std::fill(std::begin(m_uart_decode), std::end(m_uart_decode), -1);
++	for (unsigned reg = 0; reg < UART_REGS; reg++)
++	{
++		m_uart_decode[comm1[reg]] = 0x00 | reg;
++		m_uart_decode[comm2[reg]] = 0x10 | reg;
++		m_uart_decode[comm3[reg]] = 0x20 | reg;
++	}
++	save_item(NAME(m_vblank_int));
++	save_item(NAME(m_kbd_status));
++	save_item(NAME(m_kbd_rx_data));
++	save_item(NAME(m_kbd_shift));
++	save_item(NAME(m_kbd_bits));
++	save_item(NAME(m_kbd_tx));
++	save_item(NAME(m_kbd_inhibit));
++}
++
++void vt525_state::machine_reset()
++{
++	m_rombank->set_entry(7);
++	m_t0_timer->adjust(m_screen->scan_period() * 13 / 4, 0, m_screen->scan_period() * 13 / 4);
++	m_ram_page = 0;
++	std::fill(std::begin(m_regs), std::end(m_regs), 0);
++	m_regs[0x3f] = 0x02;
++	m_vblank_int = false;
++	m_kbd_status = 0;
++	m_kbd_shift = 0;
++	m_kbd_bits = 0;
++	m_kbd_tx = false;
++}
++
++static void vt525_keyboards(device_slot_interface &device)
++{
++	device.option_add("lk411", PC_KBD_DEC_LK411);
++}
++
++static DEVICE_INPUT_DEFAULTS_START( vt525_rs232_defaults )
++	DEVICE_INPUT_DEFAULTS( "RS232_TXBAUD", 0xff, RS232_BAUD_9600 )
++	DEVICE_INPUT_DEFAULTS( "RS232_RXBAUD", 0xff, RS232_BAUD_9600 )
++	DEVICE_INPUT_DEFAULTS( "RS232_DATABITS", 0xff, RS232_DATABITS_8 )
++	DEVICE_INPUT_DEFAULTS( "RS232_PARITY", 0xff, RS232_PARITY_NONE )
++	DEVICE_INPUT_DEFAULTS( "RS232_STOPBITS", 0xff, RS232_STOPBITS_1 )
++DEVICE_INPUT_DEFAULTS_END
++
++void vt525_state::vt525(machine_config &config)
++{
++	I80C32(config, m_maincpu, 39.629_MHz_XTAL / 2);
++	m_maincpu->set_addrmap(AS_PROGRAM, &vt525_state::mem_map);
++	m_maincpu->set_addrmap(AS_DATA, &vt525_state::data_map);
++	m_maincpu->port_in_cb<1>().set(FUNC(vt525_state::p1_r));
++	m_maincpu->port_out_cb<1>().set(FUNC(vt525_state::p1_w));
++	m_maincpu->port_out_cb<0>().set_nop(); // multiplexed address and data bus
++	m_maincpu->port_out_cb<2>().set_nop();
++
++	SCREEN(config, m_screen);
++	m_screen->set_raw(39.629_MHz_XTAL, 1045, 0, 802, 520, 0, 480); // totals measured, porches unknown
++	m_screen->set_screen_update(FUNC(vt525_state::screen_update));
++	m_screen->screen_vblank().set(FUNC(vt525_state::vblank_w));
++
++	BT481(config, m_ramdac);
++
++	I2C_24C16(config, m_eeprom); // Atmel 24C164: device address 1 A2 A1 A0 P2 P1 P0, strapped to A2-A0 = 010
++
++	for (unsigned port = 0; port < 3; port++)
++	{
++		VT525_UART(config, m_uart[port]);
++		RS232_PORT(config, m_rs232[port], default_rs232_devices, nullptr);
++		m_uart[port]->txd_callback().set(m_rs232[port], FUNC(rs232_port_device::write_txd));
++		m_uart[port]->rx_callback().set([this, port] (uint8_t data) { uart_rx(port, data); });
++		m_uart[port]->tx_empty_callback().set([this] (int state) { update_int1(); });
++		m_rs232[port]->rxd_handler().set(m_uart[port], FUNC(vt525_uart_device::rxd_w));
++		m_rs232[port]->set_option_device_input_defaults("null_modem", DEVICE_INPUT_DEFAULTS_NAME(vt525_rs232_defaults));
++		m_rs232[port]->set_option_device_input_defaults("pty", DEVICE_INPUT_DEFAULTS_NAME(vt525_rs232_defaults));
++	}
++
++	PC_KBDC(config, m_kbdc, vt525_keyboards, "lk411");
++	m_kbdc->out_clock_cb().set(FUNC(vt525_state::kbd_clock_w));
++}
++
++/**************************************************************************************************************
++
+ DEC VT420.
+ Chips: SCN8031HCFN40, SCN2681TC1N40, M5M4464AP, HM62256LFP-10T, TC23SC070AT, TC531001CP-1815
+ Crystals: 43.320
+@@ -152,6 +944,11 @@ ROM_START( vt520 )
+ 	ROM_LOAD( "23-010ed-00.e20", 0x0000, 0x80000, CRC(2502cc22) SHA1(0437c3107412f69e09d050fef003f2a81d8a3163)) // "(C)DEC94 23-010ED-00 // 9739 D" dumped from a VT520-A4 model
+ ROM_END
+ 
++ROM_START( vt525 )
++	ROM_REGION( 0x80000, "maincpu", 0 )
++	ROM_LOAD( "23-011ed-00.e23", 0x00000, 0x80000, CRC(5410d3f3) SHA1(ccb77356fd198255970fca2e14560d449f597175) ) // "(C)DEC94 23-011ED-00 // 9634 D", firmware V2.1
++ROM_END
++
+ } // anonymous namespace
+ 
+ 
+@@ -160,4 +957,4 @@ ROM_END
+ COMP( 1990, vt420, 0, 0, vt420, vt520, vt520_state, empty_init, "Digital Equipment Corporation", "VT420 Video Terminal", MACHINE_NO_SOUND | MACHINE_NOT_WORKING )
+ //COMP( 1993, vt510, 0, 0, vt520, vt520, vt520_state, empty_init, "Digital Equipment Corporation", "VT510 Video Terminal",  MACHINE_NO_SOUND | MACHINE_NOT_WORKING)
+ COMP( 1994, vt520, 0, 0, vt520, vt520, vt520_state, empty_init, "Digital Equipment Corporation", "VT520 Video Terminal",  MACHINE_NO_SOUND | MACHINE_NOT_WORKING)
+-//COMP( 1994, vt525, 0, 0, vt520, vt520, vt520_state, empty_init, "Digital Equipment Corporation", "VT525 Video Terminal",  MACHINE_NO_SOUND | MACHINE_NOT_WORKING)
++COMP( 1994, vt525, 0, 0, vt525, vt520, vt525_state, empty_init, "Digital Equipment Corporation", "VT525 Video Terminal",  MACHINE_NO_SOUND | MACHINE_NOT_WORKING)
+diff --git a/src/mame/mame.lst b/src/mame/mame.lst
+index d1fc47a4..6ff64e63 100644
+--- a/src/mame/mame.lst
++++ b/src/mame/mame.lst
+@@ -18359,6 +18359,7 @@ vt330
+ @source:dec/vt520.cpp
+ vt420
+ vt520
++vt525
+ 
+ @source:dg/aviion88k.cpp
+ aviion_4600
