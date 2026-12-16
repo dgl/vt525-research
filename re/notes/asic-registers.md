@@ -534,12 +534,20 @@ it this way (`vt525_screen` gives each line the scanlines of it that show); the 
 driver does not yet, and there the lines below the region jump down a row during a scroll,
 as the core's did before.
 
-### The speed of the line, as the frontend uses it
+### Rate limits and speed, as the frontend uses them
+- A session's rate limits are in its data at +1502h (session n at linear 20000h + n x
+  1800h): bits 7-6 Fkey rate limit (0 None, 1 150 cps, 2 50, 3 30), bit 3 transmit rate
+  limit on. Factory value 4Ch. *seen* by changing each in Set-Up and comparing memory.
 - The X frontend sets the pseudo-terminal's speed from the UART's.
   OpenBSD's ksh pads its clear-screen (`clear=\E[H\E[2J$<50>` in terminfo) with NULs
   counted from the pseudo-terminal's speed: 213 of them at Linux's default of 38400, which
   a terminal at 9600 takes 0.2 s to get through. With the speeds agreeing it is the 50 ms
   intended.
+- `frontends/x11/nvdefault.h` is an EEPROM image the firmware wrote itself, in the
+  emulator, with keys pressed in Set-Up by `mknvram.py`: 115.2K, both rate limits None in
+  sessions 1 and 2, then Session, Save settings for all. With every block valid the
+  terminal starts with its window frame and status line showing, which it does not when
+  the EEPROM is blank, though Set-Up shows the same settings in both cases.
 
 ### Character sets
 See charsets.md: every character set the firmware has, the glyph of each character, and
