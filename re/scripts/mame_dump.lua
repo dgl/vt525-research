@@ -149,11 +149,18 @@ end
 if os.getenv("TRACE") then
 	local t0, t1, file = string.match(os.getenv("TRACE"), "^([%d%.]+),([%d%.]+),(.+)$")
 	local state = 0
+	local function start()
+		manager.machine.debugger:command('trace ' .. file .. ',maincpu,noloop,{tracelog ' ..
+			(os.getenv("TRACEFMT") or '"%X ",(p1>>4)&7') .. '}')
+		state = 1
+	end
+	if tonumber(t0) == 0 then
+		start()		-- as early as a script can: some instructions have run by now
+	end
 	trace_periodic = emu.add_machine_frame_notifier(function()
 		local now = manager.machine.time:as_double()
 		if state == 0 and now >= tonumber(t0) then
-			manager.machine.debugger:command('trace ' .. file .. ',maincpu,noloop,{tracelog "%X ",(p1>>4)&7}')
-			state = 1
+			start()
 		elseif state == 1 and now >= tonumber(t1) then
 			manager.machine.debugger:command('trace off,maincpu')
 			state = 2

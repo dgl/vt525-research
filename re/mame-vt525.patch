@@ -13,7 +13,7 @@ index 75f1aa61..d92c4fa2 100644
  
 diff --git a/src/devices/bus/pc_kbd/lk411.cpp b/src/devices/bus/pc_kbd/lk411.cpp
 new file mode 100644
-index 00000000..41d5cd0e
+index 00000000..85bb6b85
 --- /dev/null
 +++ b/src/devices/bus/pc_kbd/lk411.cpp
 @@ -0,0 +1,531 @@
@@ -526,8 +526,8 @@ index 00000000..41d5cd0e
 +	case 0xf8: // set all keys make/break
 +	case 0xf9: // set all keys make
 +	case 0xfa: // set all keys typematic/make/break
-+		m_typematic = !BIT(data, 0);
-+		m_make_break = !(BIT(data, 0) ^ BIT(data, 1));
++		m_typematic = (data == 0xf7) || (data == 0xfa);
++		m_make_break = (data == 0xf8) || (data == 0xfa);
 +		typematic_stop();
 +		transmit(0xfa);
 +		break;
@@ -687,7 +687,7 @@ index e388ecc1..75541bfe 100644
  	 40'000'000, // 40_MHz_XTAL            -
  	 40'210'000, // 40.21_MHz_XTAL         Fairlight CMI IIx
 diff --git a/src/mame/dec/vt520.cpp b/src/mame/dec/vt520.cpp
-index 22f04488..6c3bd5c4 100644
+index 22f04488..46fe8574 100644
 --- a/src/mame/dec/vt520.cpp
 +++ b/src/mame/dec/vt520.cpp
 @@ -12,10 +12,132 @@
@@ -940,7 +940,7 @@ index 22f04488..6c3bd5c4 100644
  
  void vt520_state::vt520_mem(address_map &map)
  {
-@@ -133,6 +365,583 @@ void vt520_state::vt520(machine_config &config)
+@@ -133,6 +365,585 @@ void vt520_state::vt520(machine_config &config)
  
  /**************************************************************************************************************
  
@@ -1392,7 +1392,9 @@ index 22f04488..6c3bd5c4 100644
 +
 +				// CE: bit 0 = double height, bit 1 = double width, bit 2 = bottom half
 +				const unsigned gr = BIT(size, 0) ? ((r + (BIT(size, 2) ? height : 0)) / 2) : r;
-+				const unsigned gcol = code >> 5;
++				// attribute bits 0-1 select one of three fonts (special graphics, technical and other sets use them)
++				const unsigned font = cell[CELL_ATTR] & 3;
++				const unsigned gcol = (code >> 5) + (font ? (8 + font * 8) : 0);
 +				const uint32_t addr = 0x10000 + BIT(code, 3, 2) * 0x4000 + (code & 7) * 0x800 + gr * 0x80;
 +				unsigned bits = m_ram[addr + gcol] | (((m_ram[addr + 0x50 + gcol / 2] >> ((gcol & 1) * 4)) & 3) << 8);
 +				if (BIT(rend, 4) && r == height - 2) // TODO: underline position
@@ -1524,7 +1526,7 @@ index 22f04488..6c3bd5c4 100644
  DEC VT420.
  Chips: SCN8031HCFN40, SCN2681TC1N40, M5M4464AP, HM62256LFP-10T, TC23SC070AT, TC531001CP-1815
  Crystals: 43.320
-@@ -152,6 +961,11 @@ ROM_START( vt520 )
+@@ -152,6 +963,11 @@ ROM_START( vt520 )
  	ROM_LOAD( "23-010ed-00.e20", 0x0000, 0x80000, CRC(2502cc22) SHA1(0437c3107412f69e09d050fef003f2a81d8a3163)) // "(C)DEC94 23-010ED-00 // 9739 D" dumped from a VT520-A4 model
  ROM_END
  
@@ -1536,7 +1538,7 @@ index 22f04488..6c3bd5c4 100644
  } // anonymous namespace
  
  
-@@ -160,4 +974,4 @@ ROM_END
+@@ -160,4 +976,4 @@ ROM_END
  COMP( 1990, vt420, 0, 0, vt420, vt520, vt520_state, empty_init, "Digital Equipment Corporation", "VT420 Video Terminal", MACHINE_NO_SOUND | MACHINE_NOT_WORKING )
  //COMP( 1993, vt510, 0, 0, vt520, vt520, vt520_state, empty_init, "Digital Equipment Corporation", "VT510 Video Terminal",  MACHINE_NO_SOUND | MACHINE_NOT_WORKING)
  COMP( 1994, vt520, 0, 0, vt520, vt520, vt520_state, empty_init, "Digital Equipment Corporation", "VT520 Video Terminal",  MACHINE_NO_SOUND | MACHINE_NOT_WORKING)

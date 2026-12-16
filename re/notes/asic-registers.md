@@ -423,3 +423,69 @@ screen): "ASCII emulation", "PC Keyboard language" and "Map PC keyboard to VT" a
 with an LK keyboard, the same three items MAME now dims. That the bit applies to the
 background colour as well is *inferred*. Entries 20-2F (as 10-1F) and 30-7F (all white) are
 loaded too; what selects them is unknown.
+
+## Findings of 2026-12-16 from the standalone core (`core/`, `frontends/x11/`)
+
+The core is a second implementation of everything above, in C, written from these notes and
+the MAME driver. Where it showed the notes or the driver to be wrong:
+
+### Fonts: cell attribute bits 0-1
+The attribute byte written with a character (7FC1) selects one of three fonts in its low two
+bits. The font RAM record of 128 bytes a scanline holds 8-pixel columns 0-7 for font 0, 16-23
+for font 1 and 24-31 for font 2 (32-47 repeat 16-31; 8-15 are empty), with the two extra pixels
+in nibbles from 50h as before. So column = (code >> 5) + (font ? 8 + font * 8 : 0).
+The earlier "col = f * 8" and "only font 0 is displayed" were wrong: DEC Special Graphics uses
+font 1 for its control pictures and pi and font 2 for the checkerboard, and DEC Technical is
+nearly all font 1. *seen*: with the fonts selected this way those sets display as the manual
+shows them; MAME showed `v` for the checkerboard before. Fixed in MAME too.
+Font 0 is ISO Latin-1 with line drawing in 14-1F and 80-87 and menu symbols in 01-13; font 1
+has control pictures, Latin-2, Hebrew, Greek and technical characters; font 2 has Cyrillic and
+the PC character set. `core/mkglyphs.py` works out the Unicode character of each glyph by
+having the terminal display every character of its sets (`core/glyphs.h`, 557 of 768 named).
+
+### Keyboard repeat
+The firmware repeats a held key itself: with a keyboard that sends one make code and nothing
+more, holding A for 2 s types 39 characters. It tells the keyboard F8h (all keys make/break,
+no repeat). MAME's LK411 took F8h to mean repeat as well and typed 52; fixed (39 now).
+
+### Start-up
+A serial port is running (command 03, loopback off) about a second before the terminal will
+take input: what arrives before "Selftest OK" is on screen is lost. The standalone frontend
+runs 1.5 s past the port coming up before it starts the program.
+
+### Session titles (RAM of the V2.1 firmware)
+- XDATA 74DD: number of the session that has the keyboard (1-4); 74D0 the high byte of its
+  structure (18, 30, 48, 60). *seen*: F4 changes them 1 -> 2 -> 1.
+- In a session's structure (session n at linear 20000h + n * 1800h): icon name at +085C
+  (length byte, text), window title at +0D58 (length byte, text). *seen*: after
+  `OSC 21 ; Zebra Title ST` and `OSC 2L ; IconNm ST` in session 1.
+
+### CPU: two places MAME's 8051 differs from Intel's definition
+Found by running ROMs of random instructions (`regress/fuzzrom.py`) through both cores and
+comparing every register after every instruction (`regress/tracecmp.py`):
+- MUL AB sets OV from bit 8 of the product (`result & 0x100`), not when the product is above
+  255. 12h * 5Ch = 0678h leaves OV clear in MAME.
+- SUBB computes OV from `(s8)a - (s8)(data + c)`, which is wrong when data + c wraps
+  (data = 7Fh or FFh with carry set): 1Fh - 7Fh - 1 sets OV in MAME.
+- DIV AB by zero leaves A and B unchanged in MAME (undefined on the chip); the core does the same.
+The core follows Intel. With those two mimicked, eight random ROMs (about 5 million
+instructions) and the first 978599 instructions of the real boot match MAME exactly; later
+windows of the boot match until the two keyboard models' timing differs.
+
+### Speed
+The core runs the terminal at about 85 times real speed on the Linux build machine, i.e. a
+little over 1% of a core at real speed; the X frontend as a whole measured 2-3%.
+
+### Colour as the firmware does it (for terminfo)
+*seen* in the cell colour byte (foreground << 4 | background, default 70h): SGR 30-37 and
+40-47 set the colours and 39/49 the defaults; bold turns foreground 3 into Bh; 90-97, 100-107
+do nothing and `38;5;4` is read as three separate attributes (blink and underline go on).
+Cells erased (EL, ED, ECH), inserted (ICH, IL) or scrolled in get colour 70h whatever the
+current background, and DECRQM of ?117 (DECECM) answers 2 before and after `CSI ? 117 l`.
+ncurses' vt525 entry has no colour capabilities; `frontends/x11/vt525.terminfo` adds them.
+
+### 7FB3: sound
+*seen* by logging writes: BEL writes 7FB4 = 1Dh, 7FB3 = F0h, and 120 ms later 7FB3 = 70h.
+The same happens 0.3 s after reset (100 ms) and at the end of the self-test. A key press
+with keyclick on writes B0h then 30h 19 ms later. So bit 7 is sound on and bit 6 tells the
+bell from the click (volume, probably); the low bits and 7FB4 (pitch?) are not understood.
