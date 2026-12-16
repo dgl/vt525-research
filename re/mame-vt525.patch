@@ -687,7 +687,7 @@ index e388ecc1..75541bfe 100644
  	 40'000'000, // 40_MHz_XTAL            -
  	 40'210'000, // 40.21_MHz_XTAL         Fairlight CMI IIx
 diff --git a/src/mame/dec/vt520.cpp b/src/mame/dec/vt520.cpp
-index 22f04488..2e9c2ee9 100644
+index 22f04488..6c3bd5c4 100644
 --- a/src/mame/dec/vt520.cpp
 +++ b/src/mame/dec/vt520.cpp
 @@ -12,10 +12,132 @@
@@ -940,7 +940,7 @@ index 22f04488..2e9c2ee9 100644
  
  void vt520_state::vt520_mem(address_map &map)
  {
-@@ -133,6 +365,567 @@ void vt520_state::vt520(machine_config &config)
+@@ -133,6 +365,583 @@ void vt520_state::vt520(machine_config &config)
  
  /**************************************************************************************************************
  
@@ -1286,8 +1286,9 @@ index 22f04488..2e9c2ee9 100644
 +	m_kbd_tx_timer->adjust(attotime::from_usec(150));
 +}
 +
-+// Timer 0 counts pulses on T0 and interrupts every 234. The firmware's time of day clock takes 2992 interrupts
-+// as a minute, so T0 runs at about 11.67kHz. TODO: its source is unknown; 4/13 of the line rate fits.
++// Timer 0 counts pulses on T0 and interrupts every 234. The firmware takes every third interrupt as a tick and
++// 2992 ticks as a minute, so T0 runs at about 35.0kHz. TODO: its source is unknown; one pulse for each of the
++// 480 displayed lines of the 520 in a frame fits (12/13 of the line rate) and is what is generated here.
 +TIMER_CALLBACK_MEMBER(vt525_state::t0_tick)
 +{
 +	m_maincpu->set_input_line(MCS51_T0_LINE, ASSERT_LINE);
@@ -1344,10 +1345,10 @@ index 22f04488..2e9c2ee9 100644
 +	const unsigned height = (m_regs[0x38] & 0x0f) + 1;
 +	const unsigned width = BIT(m_regs[0x38], 4) ? 6 : 10;
 +	const unsigned columns = BIT(m_regs[0x38], 4) ? 132 : 80;
-+	const bool blink = BIT(screen.frame_number(), 5);
++	const bool blink = (screen.frame_number() / 72) & 1; // a real VT520 shows 1s normal, 1s dim
 +
 +	// RAMDAC entries 10-1f hold the same colours as 00-0f, dimmer; Set-Up shows unavailable items with rendition bit 7
-+	// TODO: the firmware also loads entries 20-2f (as 10-1f) and 30-7f (white); what selects them is unknown
++	// TODO: the firmware also loads entries 20-2f and 30-7f; what selects them is unknown
 +	auto const pen =
 +			[this] (unsigned index)
 +			{
@@ -1365,18 +1366,29 @@ index 22f04488..2e9c2ee9 100644
 +			const int y = line * height + r;
 +			if (y < cliprect.top() || y > cliprect.bottom())
 +				continue;
++			// line attribute bit 3 = frame lines left and right of the row, bit 4 = below it, bit 5 = above it
++			// (the session frame; meanings worked out from a photo of a VT520). The text sits between the side lines.
++			// TODO: colour of the frame
 +			uint32_t *dest = &bitmap.pix(y);
++			const bool across = (BIT(lattr, 4) && r == height - 1) || (BIT(lattr, 5) && r == 0);
++			*dest++ = BIT(lattr, 3) ? pen(7) : rgb_t::black();
 +			for (unsigned col = 0; col < columns; col++)
 +			{
 +				const uint8_t *const cell = &row[col * CELL_SIZE];
 +				const uint8_t code = cell[CELL_CHAR];
 +				const uint8_t rend = cell[CELL_RENDITION];
 +				const uint8_t size = cell[CELL_SIZE_ATTR];
++				// rendition bit 6 = blink. A real VT520 shows such text (and the icon of a hidden session with new
++				// output) going dimmer, not disappearing. TODO: the dim entries are a guess for this
++				// The blink phase dims the character only, whichever of the two colours draws it.
 +				const unsigned dim = BIT(rend, 7) << 4;
-+				rgb_t fg = pen(dim | (cell[CELL_COLOR] >> 4));
-+				rgb_t bg = pen(dim | (cell[CELL_COLOR] & 0x0f));
++				const unsigned blinkdim = (BIT(rend, 6) && blink) ? 0x10 : 0x00;
++				unsigned fgi = dim | (cell[CELL_COLOR] >> 4);
++				unsigned bgi = dim | (cell[CELL_COLOR] & 0x0f);
 +				if (BIT(rend, 5))
-+					std::swap(fg, bg);
++					std::swap(fgi, bgi);
++				rgb_t fg = pen(fgi | blinkdim);
++				rgb_t bg = pen(bgi);
 +
 +				// CE: bit 0 = double height, bit 1 = double width, bit 2 = bottom half
 +				const unsigned gr = BIT(size, 0) ? ((r + (BIT(size, 2) ? height : 0)) / 2) : r;
@@ -1387,14 +1399,18 @@ index 22f04488..2e9c2ee9 100644
 +					bits = 0x3ff;
 +				else if (BIT(size, 1))
 +					bits &= (1U << width) - 1;
-+				if (BIT(rend, 6) && blink)
-+					bits = 0;
++				if (across)
++				{
++					bits = 0x3ff;
++					fg = pen(7);
++				}
 +				for (unsigned x = 0; x < width; x++)
 +				{
 +					const unsigned gx = BIT(size, 1) ? ((x + cell[CELL_HALF] * width) / 2) : x;
 +					*dest++ = BIT(bits, gx) ? fg : bg;
 +				}
 +			}
++			*dest = BIT(lattr, 3) ? pen(7) : rgb_t::black();
 +		}
 +		if (BIT(lattr, 6))
 +			break;
@@ -1444,7 +1460,7 @@ index 22f04488..2e9c2ee9 100644
 +void vt525_state::machine_reset()
 +{
 +	m_rombank->set_entry(7);
-+	m_t0_timer->adjust(m_screen->scan_period() * 13 / 4, 0, m_screen->scan_period() * 13 / 4);
++	m_t0_timer->adjust(m_screen->scan_period() * 13 / 12, 0, m_screen->scan_period() * 13 / 12);
 +	m_ram_page = 0;
 +	std::fill(std::begin(m_regs), std::end(m_regs), 0);
 +	m_regs[0x3f] = 0x02;
@@ -1508,7 +1524,7 @@ index 22f04488..2e9c2ee9 100644
  DEC VT420.
  Chips: SCN8031HCFN40, SCN2681TC1N40, M5M4464AP, HM62256LFP-10T, TC23SC070AT, TC531001CP-1815
  Crystals: 43.320
-@@ -152,6 +945,11 @@ ROM_START( vt520 )
+@@ -152,6 +961,11 @@ ROM_START( vt520 )
  	ROM_LOAD( "23-010ed-00.e20", 0x0000, 0x80000, CRC(2502cc22) SHA1(0437c3107412f69e09d050fef003f2a81d8a3163)) // "(C)DEC94 23-010ED-00 // 9739 D" dumped from a VT520-A4 model
  ROM_END
  
@@ -1520,7 +1536,7 @@ index 22f04488..2e9c2ee9 100644
  } // anonymous namespace
  
  
-@@ -160,4 +958,4 @@ ROM_END
+@@ -160,4 +974,4 @@ ROM_END
  COMP( 1990, vt420, 0, 0, vt420, vt520, vt520_state, empty_init, "Digital Equipment Corporation", "VT420 Video Terminal", MACHINE_NO_SOUND | MACHINE_NOT_WORKING )
  //COMP( 1993, vt510, 0, 0, vt520, vt520, vt520_state, empty_init, "Digital Equipment Corporation", "VT510 Video Terminal",  MACHINE_NO_SOUND | MACHINE_NOT_WORKING)
  COMP( 1994, vt520, 0, 0, vt520, vt520, vt520_state, empty_init, "Digital Equipment Corporation", "VT520 Video Terminal",  MACHINE_NO_SOUND | MACHINE_NOT_WORKING)

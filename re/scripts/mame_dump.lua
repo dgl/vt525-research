@@ -20,6 +20,16 @@ for item in string.gmatch(os.getenv("KEYS") or "", "[^;]+") do
 	presses[#presses + 1] = { at = tonumber(t), fields = fields, state = 0 }
 end
 
+-- NMBAUD=13: set the comm1 null modem's speed (an RS232_BAUD_* value from bus/rs232/rs232.h; 13 = 115200, default 7 = 9600)
+do
+	local baud = tonumber(os.getenv("NMBAUD") or "7")   -- always set: MAME saves the value in cfg/
+	for tag, port in pairs(manager.machine.ioport.ports) do
+		if string.find(tag, "comm1:null_modem:RS232_[TR]XBAUD") then
+			for name, field in pairs(port.fields) do field.user_value = baud end
+		end
+	end
+end
+
 -- BPS=file (needs -debug -debugger none): lines of "HEXADDR debugger-action", e.g. 2ABC logerror "rx p1=%02X\n",p1
 if os.getenv("BPS") then
 	local dbg = manager.machine.devices[":maincpu"].debug
@@ -132,4 +142,22 @@ if os.getenv("WATCH") then
 		print(string.format("%.3f watch %04X <- %02X at %d:%04X", manager.machine.time:as_double(), offset, data,
 			(cpu.state["P1"].value >> 4) & 7, cpu.state["CURPC"].value))
 	end)
+end
+
+-- TRACE="start,end,file" (needs -debug -debugger none): instruction trace of the CPU between two emulated times,
+-- each line prefixed with the ROM bank.
+if os.getenv("TRACE") then
+	local t0, t1, file = string.match(os.getenv("TRACE"), "^([%d%.]+),([%d%.]+),(.+)$")
+	local state = 0
+	trace_periodic = emu.add_machine_frame_notifier(function()
+		local now = manager.machine.time:as_double()
+		if state == 0 and now >= tonumber(t0) then
+			manager.machine.debugger:command('trace ' .. file .. ',maincpu,noloop,{tracelog "%X ",(p1>>4)&7}')
+			state = 1
+		elseif state == 1 and now >= tonumber(t1) then
+			manager.machine.debugger:command('trace off,maincpu')
+			state = 2
+		end
+	end)
+	manager.machine.debugger.execution_state = "run"
 end

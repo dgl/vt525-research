@@ -187,6 +187,22 @@ Low RAM 7E00 (or 7E80 when 7FB1 bit 1 is set) holds one row id per screen line, 
 list. 7E40/7EC0 hold one attribute byte per line (seen: 00, 08, 18, 38, 40; bit meanings not
 decoded). Shared code 040A-04E6 edits these tables.
 
+Line attribute bits, from a photo of a real VT520 with four sessions (2026-12-16) set against
+the table the firmware builds (header row 00, bar row 38, text rows 08, status row 18):
+bit 3 = frame lines at the left and right of the row, bit 4 = line along its bottom, bit 5 =
+line along its top. *inferred*; MAME draws them so. The frame explains the 802 pixel width:
+80 columns of 10 plus one pixel each side. Frame colour is a guess (entry 7).
+
+Blink (cell rendition bit 6): SGR 5 sets it, and so does the icon of a hidden session that
+has new output. On the real VT520 that icon "greys slightly" (owner), it does not vanish.
+MAME now alternates such cells between the normal and the dim palette entries (10-1F); which
+entries the hardware uses is a guess. Rate from 30 fps video of the real VT520 (2026-12-16):
+1 s normal, 1 s dim (30 frames each); MAME uses 72 frames each.
+Cursor on the same terminal: 20 frames on, 10 off (0.67 s / 0.33 s). The emulated firmware
+toggles its cursor 0.66 s / 0.34 s apart (writes at 3:06C4), so the corrected T0 rate checks
+out against hardware. Entries 20-2F are not it: 27 is brighter
+than 07 in a dump.
+
 ### Palette
 Routines at 7:347D-351A load 16 entries at RAMDAC index 00/40 (per-session table), 10/50,
 20/60, 30/70 (from XDATA 7600). Each entry is 3 bytes of 4-bit values shifted left twice
@@ -244,11 +260,20 @@ select edits that session's column, so it says nothing about what is on screen.
 
 ### Timer 0 input (P3.4)
 TMOD = 26h: timer 0 is an 8-bit auto-reload *counter* of external pulses on T0, reload 16h
-(234 pulses per interrupt). Its interrupt (7:058E) polls the serial ports and runs the time of
-day clock: 50 interrupts a second, 60 s, 60 min, 24 h at 7403-7405, with 45h preloaded with 8
-once a minute, i.e. 2992 interrupts a minute. So T0 is about 11.67 kHz. The source is unknown;
-4/13 of the 37.9 kHz line rate fits (160 pulses a frame) and is what MAME feeds. Without T0
-pulses the firmware never polls receive activity and never drains the keyboard queue.
+(234 pulses per interrupt). Its handler (common 0534) first runs the transmit rate limiters
+of the three ports, then takes only every third interrupt further (45h bits 6-7 count 40h,
+80h, C0h; 0576-058D): that third one is the 50 Hz tick. The tick polls the serial ports, runs
+the time of day clock (50 ticks a second, 60 s, 60 min, 24 h at 7403-7405, 45h low bits
+preloaded with 8 once a minute, i.e. 2992 ticks a minute) and sets 25h.0, on which the main
+loop does its periodic work (session input, TD/SMP credit grants).
+So there are about 149.6 interrupts a second and T0 is about 35.0 kHz. The source is unknown;
+12/13 of the 37.9 kHz line rate fits (one pulse for each of the 480 displayed lines of the 520
+in a frame) and is what MAME feeds. Without T0 pulses the firmware never polls receive
+activity and never drains the keyboard queue.
+
+An earlier reading took every interrupt as a tick and fed 4/13 of the line rate, three times
+too slow. Everything on the tick ran at a third of its speed. It showed in TD/SMP: credit
+grants came every 60 ms where a real VT520 sends them every 20 ms (owner's log, 2026-12-16).
 
 ### Serial ports, additions
 - status bit 7: set when a character has been received; the idle loop (0:23BE) waits for it
@@ -324,6 +349,16 @@ Boot (0:ACB8 -> 0:8CEC) reads blocks with checksums (0:3373). With a blank EEPRO
 fails, the firmware falls back to factory defaults (0:8FAD) without an error message, and
 writes nothing. Set-Up "Save settings" writes 1277 bytes; the next boot loads them (checked:
 "Selftest OK", same DA replies, EEPROM file unchanged by the boot).
+
+Start-up loads one block per session (loop 0:8CF3, sessions 1-4) and then a common block
+(0:8D0F). Any block whose checksum fails sets XDATA 91A9 = FF, and then everything falls back
+to factory defaults (0:8FAD). "Save settings" writes the current session and the common block
+only (1277 bytes), so on an EEPROM that started blank the other three session blocks stay
+invalid and the next start is all defaults. *seen*: after "Save settings" the trace shows
+sessions 2-4 failing (read errors at EEPROM 0102, 017A, 01F2) and 0:8FAD running; after
+Session, "Save settings for all" (1734 bytes used) no block fails and speed and port
+assignment are back after a restart. A real terminal presumably left the factory with all
+blocks written. The driver has no default EEPROM image; until it has, save for all once.
 
 ### Block mover direction
 Command 13h counts both addresses up; 03h counts them down from the addresses given (7:2812

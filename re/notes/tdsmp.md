@@ -22,6 +22,58 @@ session reaches its host is set in Set-Up, Communication, Port select:
    Real terminal: `tools/ssumux.py --device /dev/ttyUSB0 --baud 9600 -n 4` (untested).
 3. F4 cycles through the sessions. `-v` logs the protocol commands.
 
+Speed: three settings have to agree, and a change to one alone leaves the screen frozen or
+full of garbage (the firmware keeps running: Set-Up still opens).
+
+- the terminal: Set-Up, Communication, Transmit speed (Receive speed follows it);
+- MAME's null modem: Tab menu, Machine Configuration, RX Baud and TX Baud of comm1 (saved in
+  `cfg/vt525.cfg`, so it stays changed);
+- `ssumux.py --baud`, which only paces output.
+
+*seen* in MAME: all three at 115200, 3000 lines on a session without loss.
+
+### Throughput
+
+*seen* in MAME at real-time speed, everything at 115200, ten full-screen repaints (18.6 KB)
+with cursor addressing and no scrolling:
+
+| set-up | characters/s |
+|---|---|
+| one session, no TD/SMP (`--plain`), XON/XOFF | about 3600 |
+| TD/SMP, Transmit rate limit and Fkey rate limit = None | about 2640 |
+| TD/SMP, factory rate limits (150 cps) | about 1500 |
+
+Real VT520 (V2.1, 115200, OpenBSD host on the line, 2026-12-16), `ls -l /` (scrolling):
+about 330 characters/s with the factory rate limits (grants exactly 200 ms apart, 53-87
+bytes), about 2500 with both set to None (grants every 20 ms, 45-60 bytes). The emulator now
+gives the same pattern with the limits off: 55-60 bytes every 14-27 ms.
+
+How it works (3:BF20, 3:C919, both run from the main loop on the 50 Hz tick):
+
+- Each session has an input buffer (0A00, fill count 0AFD). On a tick the port's receive
+  ring is emptied into the buffer of the selected session until that holds 80 bytes.
+- Then credits are granted: if buffer fill + credits still out < 160, the terminal grants
+  200 minus that sum. So the host never has more than 200, and in a steady stream gets what
+  the parser used in the last tick.
+- A host that sends without credits gets "Data overrun occurred on Session" on the status
+  line, `0x` (zero credits) and a new start-up. So the host cannot speed this up.
+- The credit commands go through the keyboard transmit path and obey that session's rate
+  limits (Set-Up, Communication, Transmit rate limit and Fkey rate limit; 150 cps = one
+  byte per timer interrupt: 1:2332-2378, 1:24B0, flag 26h.4 from the table at 0:2DD3, limit
+  bits in 2C02). The limits are per session; set them to None in every session used.
+- Lines that scroll are slower than repaints in place.
+
+Until 2026-12-16 the emulator's tick was three times too slow (see `asic-registers.md`,
+Timer 0) and these figures were 1430 and 700.
+
+Interrupt key: Linux leaves about 4 KB of program output in the pty after ^C, and the
+multiplexer held more. It now reads little ahead (256 bytes a session) and on an interrupt,
+quit or suspend key (when the pty has ISIG set) drops the output from before the key except
+its last 512 bytes.
+
+Saving: "Save settings" alone does not survive a restart in the emulator; see
+`asic-registers.md`, NVR. Use Session, Save settings for all.
+
 `--utf8` translates for programs that write UTF-8 (the terminal has 8-bit sets only): Latin-1
 characters become their Latin-1 byte, line drawing becomes DEC Special Graphics sent as
 `ESC + 0` (G3 = Special Graphics) then `ESC O c` (single shift 3) per character, other
@@ -71,7 +123,16 @@ Differences and details found:
 - A burst of 3000 lines on each of four sessions went through without loss with the host
   pacing its output to the line speed.
 
-Not exercised: session names, restore after a reconnect (`;` `<` `>`), break (`:`), disable
+- Host restart: a terminal that still has sessions from an earlier host answers the probe
+  with `!BAD` and refuses open requests with result `c` (`="Ac`; *seen* on a real VT520,
+  V2.1). The host has to ask for a restore instead. *seen* in MAME:
+
+      -> !@AB   <- !BAD   -> =!a@   -> ;   <- =;a@
+      <- <      -> =<a@
+      <- "A@ US US   -> ="A@   (one per session; then credits both ways as usual)
+      <- >      -> =>a@
+
+Not exercised: session names, break (`:`), disable
 (`/`), query (`?`), DECRPSS/DSR `CSI ? 85 n` session reports, two windows on screen.
 
 ## Display
