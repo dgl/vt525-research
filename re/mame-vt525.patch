@@ -687,7 +687,7 @@ index e388ecc1..75541bfe 100644
  	 40'000'000, // 40_MHz_XTAL            -
  	 40'210'000, // 40.21_MHz_XTAL         Fairlight CMI IIx
 diff --git a/src/mame/dec/vt520.cpp b/src/mame/dec/vt520.cpp
-index 22f04488..46fe8574 100644
+index 22f04488..f4427505 100644
 --- a/src/mame/dec/vt520.cpp
 +++ b/src/mame/dec/vt520.cpp
 @@ -12,10 +12,132 @@
@@ -900,7 +900,7 @@ index 22f04488..46fe8574 100644
 +	required_device<screen_device> m_screen;
 +
 +	memory_share_creator<uint8_t> m_ram;
-+	enum : unsigned { CELL_CHAR, CELL_ATTR, CELL_RENDITION, CELL_COLOR, CELL_SIZE_ATTR, CELL_HALF, CELL_SIZE = 8 };
++	enum : unsigned { CELL_CHAR, CELL_ATTR, CELL_RENDITION, CELL_COLOR, CELL_SIZE_ATTR, CELL_HALF, CELL_PAGE, CELL_SIZE = 8 };
 +
 +	memory_share_creator<uint8_t> m_cells;
 +	uint8_t m_p1 = 0xff;
@@ -940,7 +940,7 @@ index 22f04488..46fe8574 100644
  
  void vt520_state::vt520_mem(address_map &map)
  {
-@@ -133,6 +365,585 @@ void vt520_state::vt520(machine_config &config)
+@@ -133,6 +365,590 @@ void vt520_state::vt520(machine_config &config)
  
  /**************************************************************************************************************
  
@@ -1100,11 +1100,13 @@ index 22f04488..46fe8574 100644
 +	{
 +	case 0x9c: // write character C0 with attributes C1, rendition CD, line size CE and colours CF
 +	case 0x9e: // erase
++	case 0xbc: // write soft font character: pattern at offset C0 of 2K block C1 bits 4-7 of 32K RAM page C2
 +		for (unsigned half = 0; count && col < 0x100; count--, col++, half ^= 1)
 +		{
 +			uint8_t *const cell = &m_cells[(row * 256 + col) * CELL_SIZE];
-+			cell[CELL_CHAR] = (data == 0x9c) ? m_mover_regs[0] : 0x00;
-+			cell[CELL_ATTR] = (data == 0x9c) ? m_mover_regs[1] : 0x00;
++			cell[CELL_CHAR] = (data != 0x9e) ? m_mover_regs[0] : 0x00;
++			cell[CELL_ATTR] = (data != 0x9e) ? m_mover_regs[1] : 0x00;
++			cell[CELL_PAGE] = (data == 0xbc) ? (m_mover_regs[2] & 0x3f) : 0x00;
 +			cell[CELL_RENDITION] = m_regs[0x4d];
 +			cell[CELL_COLOR] = m_regs[0x4f];
 +			cell[CELL_SIZE_ATTR] = m_regs[0x4e];
@@ -1394,8 +1396,11 @@ index 22f04488..46fe8574 100644
 +				const unsigned gr = BIT(size, 0) ? ((r + (BIT(size, 2) ? height : 0)) / 2) : r;
 +				// attribute bits 0-1 select one of three fonts (special graphics, technical and other sets use them)
 +				const unsigned font = cell[CELL_ATTR] & 3;
-+				const unsigned gcol = (code >> 5) + (font ? (8 + font * 8) : 0);
-+				const uint32_t addr = 0x10000 + BIT(code, 3, 2) * 0x4000 + (code & 7) * 0x800 + gr * 0x80;
++				const unsigned page = cell[CELL_PAGE];
++				const unsigned gcol = page ? (code & 0x7f) : ((code >> 5) + (font ? (8 + font * 8) : 0));
++				const uint32_t addr = page
++						? (((page << 15) + (cell[CELL_ATTR] >> 4) * 0x800 + gr * 0x80) & 0x1fffff)
++						: (0x10000 + BIT(code, 3, 2) * 0x4000 + (code & 7) * 0x800 + gr * 0x80);
 +				unsigned bits = m_ram[addr + gcol] | (((m_ram[addr + 0x50 + gcol / 2] >> ((gcol & 1) * 4)) & 3) << 8);
 +				if (BIT(rend, 4) && r == height - 2) // TODO: underline position
 +					bits = 0x3ff;
@@ -1526,7 +1531,7 @@ index 22f04488..46fe8574 100644
  DEC VT420.
  Chips: SCN8031HCFN40, SCN2681TC1N40, M5M4464AP, HM62256LFP-10T, TC23SC070AT, TC531001CP-1815
  Crystals: 43.320
-@@ -152,6 +963,11 @@ ROM_START( vt520 )
+@@ -152,6 +968,11 @@ ROM_START( vt520 )
  	ROM_LOAD( "23-010ed-00.e20", 0x0000, 0x80000, CRC(2502cc22) SHA1(0437c3107412f69e09d050fef003f2a81d8a3163)) // "(C)DEC94 23-010ED-00 // 9739 D" dumped from a VT520-A4 model
  ROM_END
  
@@ -1538,7 +1543,7 @@ index 22f04488..46fe8574 100644
  } // anonymous namespace
  
  
-@@ -160,4 +976,4 @@ ROM_END
+@@ -160,4 +981,4 @@ ROM_END
  COMP( 1990, vt420, 0, 0, vt420, vt520, vt520_state, empty_init, "Digital Equipment Corporation", "VT420 Video Terminal", MACHINE_NO_SOUND | MACHINE_NOT_WORKING )
  //COMP( 1993, vt510, 0, 0, vt520, vt520, vt520_state, empty_init, "Digital Equipment Corporation", "VT510 Video Terminal",  MACHINE_NO_SOUND | MACHINE_NOT_WORKING)
  COMP( 1994, vt520, 0, 0, vt520, vt520, vt520_state, empty_init, "Digital Equipment Corporation", "VT520 Video Terminal",  MACHINE_NO_SOUND | MACHINE_NOT_WORKING)

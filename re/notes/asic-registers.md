@@ -514,3 +514,27 @@ from 2.1%; with a steady cursor (DECSCUSR 2) a wakeup every 8 s.
 ### Character sets
 See charsets.md: every character set the firmware has, the glyph of each character, and
 the Unicode mapping built from them.
+
+### Soft fonts (DECDLD) and cell command BCh
+*seen* by loading a soft character set with `DCS 1;1;0;10;1;2;16;0 { SP @ ... ST` and showing
+it with `ESC ( SP @`:
+
+- The firmware keeps the patterns at linear 30000h (32K page 6), in the format of the font
+  RAM: 80h bytes a scanline, a byte of the left 8 pixels for each character (bit 0 leftmost)
+  and from 50h a nibble of the other two. 48 characters to a 2K block: characters 0-47 at
+  30000h, 48-95 at 30800h. A load first fills the set with a blank pattern (FCh) unless told
+  to keep it (Pe = 1). One set of 94 or 96 is all there is: loading under another name
+  goes to the same place.
+- The set has a second form for 132 columns (Pss = 2, 6 pixels wide) in the same blocks,
+  at the offsets the 80 column form leaves free: characters 0-31 of a block at 30h-4Fh and
+  32-47 at 68h-77h. Which form is shown follows the width of the screen.
+- A soft character is written to display memory with command BCh where built-in ones use
+  9Ch: C0 = the character's number in its block, C1 = block number << 4, C2 = 06h (the
+  page), and rendition register CD has 03h in its low bits. So for BCh the pattern is at
+  (C2 << 15) + (C1 >> 4) * 800h + scanline * 80h + C0.
+- Neither emulator knew BCh, so soft characters were blank. Both do now. Reverse, colour,
+  bold and double width apply as to any character, and two soft characters side by side
+  join with no gap (the cell is all ten pixels).
+- Loading a character that is already on the screen changes it there at once, as the
+  display reads the pattern each frame.
+- A load of two 10 by 16 characters with Pe = 1 is 89 bytes.
