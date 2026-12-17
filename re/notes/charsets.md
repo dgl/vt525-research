@@ -203,6 +203,27 @@ How slots are managed (`frontends/x11/soft.c`):
 - `ESC c`, or a device control string from the program (which may be a soft font of its
   own), marks every slot as needing its shape sent again.
 
+Sessions (`-m`), *seen* in the X frontend on Linux with two sessions on Comm1 (2026-12-17):
+
+- The font is one for all sessions, but a session that has not loaded a character itself
+  cannot use it: with shapes loaded from session 1 only, `ESC / SP @` in session 2 did
+  nothing, and `ESC O` and a code showed the Latin-1 character that was G3 before. So each
+  session loads what it uses (same slot, same shape), and a slot records which sessions
+  have. Whether one load in a session would do for the whole set was not tried.
+- A session that is not on the screen is only in page memory, so a slot's use cannot be
+  told from the screen. Page memory is at linear 50000h-6FFFFh on V2.1, in every 32K page 82
+  rows of 132 cells from offset 2, a cell being colours, attribute, character; a soft
+  character has 3 in bits 0-1 of the attribute and its code (20h + slot) as the character
+  (*seen*: `70 03 20`, `70 03 52` for slots 0 and 50 at 6648Dh on, session 1 line 1). The
+  pool was the same with one session and with two. `vt525_soft_used()` reads all of it, rows
+  that belong to no page included, which can only keep a slot longer than needed. This also
+  covers lines of a page that are not on the screen, which the screen alone did not.
+- With session 2 holding 18 slots and not showing, session 1 was sent 150 other characters,
+  50 a screen: all were shown, and session 2's were as they had been when it was brought
+  back. Idle, 60 ms of CPU in 10 s.
+- Not tried: three and four sessions, 132 columns, sessions with different numbers of lines
+  (shapes are for one height of cell, that of the screen showing).
+
 *seen* in the X frontend on Linux and OpenBSD: single, heavy, double and mixed boxes join
 up; block elements, shades, Braille; check mark, star, card suits and others from DejaVu;
 Chinese characters two cells wide; the same in 132 columns; 160 different characters
