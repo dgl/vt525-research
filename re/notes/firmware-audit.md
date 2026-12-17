@@ -99,3 +99,43 @@ possibly redirected control flow inside the ROM. Not explored further.
 - DA3 (`CSI = c`) and DECSTUI are followed by DSR answering 3 (malfunction). The harness starts
   from a blank EEPROM; probably the unit id read fails its checksum and sets the NVR error flag.
   Not followed up.
+
+## What a host can do with no bug at all (2026-12-17)
+
+Tried on the same firmware with `regress/vtrun`; `regress/filter.in` has the sequences and
+`regress/filter.expected` what came back. None of this needs the findings above.
+
+- Text of the host's choosing sent straight back, with no key pressed:
+  `DCS 1 v 6964200D ST ENQ` (DECLANS, then ENQ) sends `id \r`; text written to the screen and
+  then `CSI 2 i` (MC, send screen) sends the screen, line ends and all. `CSI ? 2 i`, `CSI 2 ; i`
+  and `CSI 2 DEL i` were taken as the same.
+- The same hidden in a macro: `DCS 1;0;1 ! z <hex of the above> ST CSI 1 * z`.
+- Keys: DECUDK (F6 sends `id\r`), DECPFK (Return sends `id\r`), DECPAK (A types `r`; an empty
+  definition makes a key type nothing). Definitions do not survive RIS unless saved in Set-Up.
+- DECRQSS with a string it does not know answers nothing: no echo. DECSTUI did not take.
+- `CSI 5 SP ~` (DECTME, WYSE 60) and `CSI ? 1 r` (DECPCTERM): the terminal stops answering as a
+  VT, and keys send scan codes. `CSI 2 h` (KAM): keys send nothing.
+
+- *Seen:* at VT100 level (`CSI 61 " p`) and in VT52 mode (`CSI ? 2 l`) the firmware drops the
+  eighth bit of what it receives: 0x9B `[c` is answered as DA, and 0x85 as ENQ (the answerback
+  came back). At level 4 they are CSI and NEL. Inside an escape or control sequence it also
+  takes 0xA0-0xFF as 0x20-0x7F at any level (`ESC 0xDB c` and `ESC [ 0xE3` are both answered
+  as DA). A filter that passed 0x9B `[2i` as "CSI with final `[`, then text" let send-screen
+  and the answerback through; filter.c now sends every C1 control as ESC and a letter, and
+  never passes an unfinished sequence that a 0xA0-0xFF byte interrupts.
+- *Seen:* `CSI ? 81 h` (DECKPM): keys send position reports (`ESC _ : G0500/C13/C01`), not
+  characters. Left out as well.
+- *Seen:* parameters do not wrap: `CSI 258 h`, `CSI 65538 h`, `CSI 4294967298 h` do not lock
+  the keyboard, nor do `CSI > 2 h`, `CSI 2 SP h`, `CSI 2:1 h` or KAM as a 19th parameter.
+  DC3 (XOFF) alone does not stop the keyboard sending.
+- A differential test (mutated forms of each sequence above, with mode changes and unfinished
+  sequences before them, through the filter and into the firmware, then ENQ, DA and three
+  keys): 12000 cases, none got an effect past the filter. The only ones that changed what
+  keys sent contained RIS, which is sent on. Not covered by it: DECRSTS/DECCTR (no effect the
+  test can see), DECCKD, DECPKA, and the other emulations.
+
+`frontends/x11/filter.c` leaves these and findings 1 and 2 out of what xvt525 sends the
+terminal unless it is given -S.
+
+Key definition memory is 971 bytes on this firmware, not the manual's 768 (`CSI + x`). An
+Alt definition for a key that types characters costs 14 bytes, for a function key 6.
