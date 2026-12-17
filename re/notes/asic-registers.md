@@ -657,3 +657,11 @@ registers left out, these changed and are not modelled:
 Not in the run, so not covered: two windows on the screen, the CRT and energy savers, screen
 alignment, and anything only the keyboard reaches. A register that is written but never
 changes does not show up either.
+
+The other half is `tools/vtshow.sh`, which shows display features a screen at a time on
+whatever terminal it is run on, and `regress/show.sh`, which makes a picture of each step
+from the emulator. Nothing has been compared with the real VT520 yet. One thing writing it
+turned up, *seen* in `vtrun` by DSR after 40 line feeds: DECSLPP (`CSI 36 t`, also 25 and
+48) leaves the bottom margin at line 24 until DECSTBM is sent, so text scrolls in the top
+24 lines of the longer page. It is the firmware doing it; whether the VT520 does the same
+is step 18.
