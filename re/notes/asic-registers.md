@@ -197,10 +197,15 @@ Framed windows (Set-Up, Display), 2026-12-17. On the real VT520 turning it off t
 the outline as well as the icons and the title bar (owner). *seen* in `vtrun`, registers and
 line table with it on and after turning it off: the line attributes stay 38h, 08h, 18h; the
 icon and title rows are still there but blank; 7FB1 goes from 8Ah to 82h and 7FB9 from 07h
-to 00h. No palette entry changes. *inferred*: bit 3 of 7FB1 shows the frame and 7FB9 is its
-colour (07h is what was guessed before). The core draws the frame only with that bit set, in
-the entry 7FB9 names; which of the two the hardware goes by was not told apart. The MAME
-driver still draws it always.
+to 00h. No palette entry changes. *inferred*: 7FB9 is the colour of the frame (07h is what
+was guessed before), and with frames off it is entry 0, the background. The core draws the
+frame in the entry 7FB9 names. The MAME driver still draws it always, in entry 7.
+
+Bit 3 of 7FB1 is not the frame: the two dumps only caught it in different states. *seen* by
+logging writes: the firmware changes it once a second (0:0196), 8Ah, 82h, 8Ah ..., frames on
+or off. A first version of the core took it for "frame shown" and the frame flashed (owner).
+*guess*: it is the phase of blinking, which was measured on the VT520 as a second each way;
+the core still times blinking itself.
 With frames off the emulated VT525 keeps the two blank rows at the top. On the VT520 the
 owner sees the text move up slightly, with the same number of lines and perhaps a little
 larger; the VT520 also greys out its Overscan setting while Framed windows is on, which the
@@ -396,7 +401,12 @@ Page memory cells are (colours, attribute, character) at row base + 3n - 1 .. 3n
 - 7FC7 = negated row height (F0 = 16, F6 = 10, F8 = 8; erases also use F3 and F9).
 - 7FB8 bits 0-3 = scanlines per row - 1 (0Fh, 09h); bit 4 = 132 columns (6-pixel cells; the
   firmware reloads the font RAM with narrow glyphs, same addressing); bit 5 is set in Set-Up
-  (unknown). 7FB2 high bits follow the row height (E0/90/70), bit 3 = 132 columns.
+  (unknown); bit 6 is the whole screen reversed. *seen* 2026-12-17: `CSI ? 5 h` (DECSCNM)
+  takes 7FB8 from 0Fh to 4Fh and the frame colour 7FB9 from 07h to 00h, `CSI ? 5 l` puts both
+  back, and no cell or palette entry changes but that a cell written reversed loses bit 5 of
+  its attribute byte (not understood). The owner's VT520 shows the whole screen inverted. The
+  core had taken no notice of the bit; it now swaps every cell's colours for it. The single
+  pixel columns beside rows that have no frame stay black, which is a guess. 7FB2 high bits follow the row height (E0/90/70), bit 3 = 132 columns.
 - 7FCE (stored per cell): bit 1 = double width, bit 0 = double height, bit 2 = bottom half.
   Double-size characters are written as two cells with count 2 (C6 = FEh): left then right half.
 - 7FCD is the rendition that is displayed: 10h underline, 20h reverse, 40h blink. 7FC1 carries
@@ -620,3 +630,30 @@ it with `ESC ( SP @`:
 - Loading a character that is already on the screen changes it there at once, as the
   display reads the pattern each frame.
 - A load of two 10 by 16 characters with Pe = 1 is 89 bytes.
+
+## Register bits the firmware changes that the core takes no notice of (2026-12-17)
+
+A way to look for display features that are missing, after two were found by accident (the
+frame colour and the reversed screen): count, for each gate array register, the bits the
+firmware changes during a run, and set that against what the core reads. A throwaway build
+of `vtrun` did the counting (`io_write()` ORs old ^ new into a table); the run was the
+default saved settings, then DECSCNM, DECCOLM, DECSNLS 36 and 48, the three status displays,
+DECSCUSR 1-4, DECTCEM, blink, double-size lines, smooth scroll of 30 lines, Set-Up entered
+and left, IRM, DECOM, margins and colours. Serial port, RAMDAC, block mover and keyboard
+registers left out, these changed and are not modelled:
+
+| Register | Bits that changed | What is known |
+|---|---|---|
+| 7FB0 | 60h | nothing; changes with no input at all |
+| 7FB1 | 08h | once a second; perhaps the phase of blinking |
+| 7FB5 | 0Eh | number of lines (see above); the core counts them from the table |
+| 7FB8 | 20h | set in Set-Up |
+| 7FBA | 01h | nothing |
+| 7FBC | 58h | the second group of 7FB8-7FBB, for a second window |
+| 7FAD | 04h | nothing |
+| 7FD8 | 03h | nothing |
+| 7FF4, 7FF5 | 07h, 88h | nothing |
+
+Not in the run, so not covered: two windows on the screen, the CRT and energy savers, screen
+alignment, and anything only the keyboard reaches. A register that is written but never
+changes does not show up either.
