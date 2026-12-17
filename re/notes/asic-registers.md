@@ -191,7 +191,21 @@ Line attribute bits, from a photo of a real VT520 with four sessions (2026-12-16
 the table the firmware builds (header row 00, bar row 38, text rows 08, status row 18):
 bit 3 = frame lines at the left and right of the row, bit 4 = line along its bottom, bit 5 =
 line along its top. *inferred*; MAME draws them so. The frame explains the 802 pixel width:
-80 columns of 10 plus one pixel each side. Frame colour is a guess (entry 7).
+80 columns of 10 plus one pixel each side.
+
+Framed windows (Set-Up, Display), 2026-12-17. On the real VT520 turning it off takes away
+the outline as well as the icons and the title bar (owner). *seen* in `vtrun`, registers and
+line table with it on and after turning it off: the line attributes stay 38h, 08h, 18h; the
+icon and title rows are still there but blank; 7FB1 goes from 8Ah to 82h and 7FB9 from 07h
+to 00h. No palette entry changes. *inferred*: bit 3 of 7FB1 shows the frame and 7FB9 is its
+colour (07h is what was guessed before). The core draws the frame only with that bit set, in
+the entry 7FB9 names; which of the two the hardware goes by was not told apart. The MAME
+driver still draws it always.
+With frames off the emulated VT525 keeps the two blank rows at the top. On the VT520 the
+owner sees the text move up slightly, with the same number of lines and perhaps a little
+larger; the VT520 also greys out its Overscan setting while Framed windows is on, which the
+VT525 (sold without a monitor) may not have at all. So the real layout with frames off is
+not known for a VT525, and the blank rows are left as the firmware has them.
 
 Blink (cell rendition bit 6): SGR 5 sets it, and so does the icon of a hidden session that
 has new output. On the real VT520 that icon "greys slightly" (owner), it does not vanish.
