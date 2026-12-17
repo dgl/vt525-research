@@ -174,8 +174,20 @@ display memory by context, row and column, not by linear address:
 - 9Ch = write character (shared routine 0678-06C4). 9Eh = erase (7:3FE6 erases all 31 rows,
   7:4032 erases part of a row). C0/C1 are stale mover source bytes during 9Eh so erase must
   not use them.
-- Not yet seen executing: 9Dh/8Dh (7:14EA, count in C6), 9Fh, 1Ch/1Eh, 8Ch/8Eh, and a
-  caller-supplied command at 7:14D7.
+- 9Dh = copy cells (*seen* 2026-12-17). Set-Up's Actions > Show character sets draws the
+  first row of its table with 9Ch and copies it to the other fifteen (7:91D5, calling
+  7:1484): C0-C2 = 05 80 00, C3 = 05, C4 = 48h..B8h, C6 = BAh (70 cells), CE cleared first.
+  The source is a linear address packed as the block mover's is, 256 cells to a row: the
+  caller reads the first row's id (40h) from the line table and shifts it left one bit into
+  C1, with the carry into C2, and puts the column in C0. The destination is column and row
+  as for 9Ch. Without it the table had its column rules on the first row only, which is how
+  it was found (the owner compared the VT520). That each cell's rendition and colours are
+  copied too is *inferred* (it is a copy of display memory; the source row had rendition 00
+  throughout, so this run does not show it). Column bit 7 from C1 bit 0 is *inferred* from
+  the packing and not seen used.
+- 8Dh: the same entry with R5 = 8Dh (7:1488), and 7:14EA picks 8Dh when 27h.4 is set.
+  *Guess*: the copy counting addresses down, as 03h is to 13h. Not seen executing.
+- Not yet seen executing: 9Fh, 1Ch/1Eh, 8Ch/8Eh.
 
 The firmware also keeps every page in "page memory" with direct CPU writes (3:799D): 3 bytes
 per cell (attribute, character, colours), 18Ch bytes per row, at 64K segment 05h for the
@@ -423,7 +435,7 @@ Page memory cells are (colours, attribute, character) at row base + 3n - 1 .. 3n
   are 30 lines: session icons (S1, S2), striped title bar, 25 text lines, status line, 2 spare.
   Set-Up uses the plain 7E00 table (no attributes): title on line 0, summary on line 28.
 - Scrolling, IL and DL only rotate line table entries; no further cell commands were needed
-  for vttest-style output (9Dh/8Dh/9Fh/1Ch/1Eh/8Ch/8Eh still unseen).
+  for vttest-style output (8Dh/9Fh/1Ch/1Eh/8Ch/8Eh still unseen; 9Dh is used by Set-Up, above).
 
 ### Palette, corrected
 The 16 text colours are RAMDAC entries 00-0F (6-bit guns; MAME scales them to 8 bits).
