@@ -320,6 +320,15 @@ LK layout (22h.2 clear), from pressing every key in MAME and reading Comm1:
 - The LK450's blue PC legends agree with the codes found: Find/Insert Here/Remove =
   Home/Ins/Del, Select/Prev/Next = End/PgUp/PgDn, F18-F20 = PrtSc/Scroll Lock/Pause,
   PF1-PF4 = Num Lock / * -. The `\ |` key sits beside Return, which is why 2:565D maps 19 -> 25.
+- F20 on the physical VT520 with the LK450-AA, *seen* by the owner (2026-12-17): one press
+  sends `CSI 34 ~` over and over until the terminal is turned off; typing `reset` did not
+  stop it. *seen* in the emulator (`vtrun -k 14:62:6 -k 16:1c`): with the release of 62
+  never arriving the firmware does the same, and goes back to repeating it after another
+  key has been pressed and released. *seen* by the owner on the VT520: with Auto repeat off
+  in Set-Up, F20 sends once and no more. *inferred* from the two: the LK450 sends no break
+  code for that key (it is Pause on a PC keyboard, which has none in the other scan code
+  sets), and the firmware repeats a key it never sees released. What is on the wire was not
+  captured, and what the firmware tells the keyboard about key 62 was not looked for.
 - 51, 53, 5D, 68, 78 are in the table too; not identified (53 is the ISO key beside Return).
 
 Define Key Editor (Set-Up, Keyboard, Define key...): its "Key number" is a key position number
