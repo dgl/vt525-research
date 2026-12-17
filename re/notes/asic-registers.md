@@ -409,7 +409,7 @@ Page memory cells are (colours, attribute, character) at row base + 3n - 1 .. 3n
   pixel columns beside rows that have no frame stay black, which is a guess. 7FB2 high bits follow the row height (E0/90/70), bit 3 = 132 columns.
 - 7FCE (stored per cell): bit 1 = double width, bit 0 = double height, bit 2 = bottom half.
   Double-size characters are written as two cells with count 2 (C6 = FEh): left then right half.
-- 7FCD is the rendition that is displayed: 10h underline, 20h reverse, 40h blink. 7FC1 carries
+- 7FCD is the rendition that is displayed: 08h invisible, 10h underline, 20h reverse, 40h blink. 7FC1 carries
   the same bits for ordinary text but not for the status line or menu highlights.
 - Bold is not an attribute bit: it selects colours 8-15 (CF = F0h for bold white on black).
 - The text cursor is drawn by the firmware as a reverse cell; there is no cursor register.
@@ -665,3 +665,27 @@ turned up, *seen* in `vtrun` by DSR after 40 line feeds: DECSLPP (`CSI 36 t`, al
 48) leaves the bottom margin at line 24 until DECSTBM is sent, so text scrolls in the top
 24 lines of the longer page. It is the firmware doing it; whether the VT520 does the same
 is step 18.
+
+Compared with the owner's VT520 (mono, V2.1, frames off), photographs of steps 3 to 18 of
+`vtshow.sh`, 2026-12-17. The same as the emulator's pictures: double-size lines, line
+drawing, the three character sets glyph for glyph (the error character in the same places
+of DEC Technical), 132 columns, 36 and 48 lines, 25 lines to the page, the three status
+displays (the host's one is not reversed), both cursors, and erasing: EL after SGR 7 does
+not leave a reversed line. Step 18: the VT520 also scrolls at line 24 of a 36-line page, so
+DECSLPP leaving the margin is the firmware's, not the emulator's. Step 4, screen reversed:
+bold is dark text on a lighter block and the status line turns dark, both as the core now
+draws them. Steps 1 and 2 were not photographed. In steps 3 and 4 the VT520 first
+showed error characters from the fifth row of the colour table and nothing after it. That
+was the line: the script was run over ssh from the host the terminal is on, so the
+terminal's XOFF reached the sender late. Run on that host itself the whole table shows, the
+same as the emulator's on a mono screen (bold columns lighter on the reversed screen). The
+real terminal does need flow control for these 1751 bytes, though, and the emulated one
+sends no XOFF for them in `vtrun`; the speeds were not compared.
+
+Steps 1 and 2 photographed afterwards. The same: bold, underline, reverse and their
+combinations on both a normal and a reversed screen (bold on a reversed screen is a lighter
+block). Not the same: the VT520 shows nothing for SGR 8 and the core showed the text. *seen*
+in the cell dump: SGR 8 sets bit 3 of both the attribute byte and 7FCD (`CD` after `CSI 8 m`
+is 43.08.08.70), with 7 it is 28h, with 4 it is 18h. The core now draws such a cell in its
+background colour alone. That the underline of an invisible character is hidden too is a
+guess; the photograph has only plain invisible text.
