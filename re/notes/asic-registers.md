@@ -612,6 +612,16 @@ in a session's data (session n at linear 20000h + n x 1800h):
 The X frontend sets the pseudo-terminal's window size from the page, so programs get SIGWINCH
 when it changes. A real terminal on a serial line has no way to say so.
 
+Scanlines to a row by lines on the screen, *seen* 2026-12-17 from the row ids of the line
+table after DECSNLS: 16 for 24 lines, 10 for 36, 8 for 48 (bits 0-1 = 3 not seen). The
+frontend gives the pseudo-terminal a size in pixels from these, 10 or 6 pixels wide.
+
+`CSI Ps t` with Ps under 24 sets 24 lines to a page (*seen*: 0, 1, 14, 18, 23; only the first
+parameter counts). tmux sends `CSI 18 t` and `CSI 14 t`, xterm's window size requests, to a
+terminal whose tty has no size in pixels, which undid a saved page of 42 lines each time it
+attached (the owner's typescript, replayed in `vtrun`: session byte 99h became 81h). The
+frontend's filter leaves these out and the tty now has a size in pixels, so tmux does not ask.
+
 ### Character sets
 See charsets.md: every character set the firmware has, the glyph of each character, and
 the Unicode mapping built from them.
