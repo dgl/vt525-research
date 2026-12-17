@@ -139,6 +139,47 @@ Differences and details found:
 Not exercised: session names, break (`:`), disable
 (`/`), query (`?`), DECRPSS/DSR `CSI ? 85 n` session reports, two windows on screen.
 
+## A fault in the firmware: credits written over a session's port settings (2026-12-17)
+
+*seen* in the X frontend with two sessions on Comm1, both rate limits None, session 1 being
+sent `CSI ? 3 h` / `CSI ? 3 l` and a clear every second while session 2 had the screen: the
+byte at session 1's port data + 2 (CPU 1402h with 7FBF = 5, linear 22C02h) went from 04h to
+66h, 6Bh, 86h, 8Ah, A9h ... in different runs. That byte holds the Fkey rate limit (bits
+7-6), the word size (bit 5, set = 7 bits) and the transmit rate limit (bits 4-3). Set-Up
+then showed Word size 7 bits; "Save settings" would keep it, and at 7 bits the protocol's
+commands no longer get through. It happens the same with `-A`, so it is not the frontend
+running the terminal fast.
+
+The write is at 3:C9A9, in the routine that gives a session credits (3:C951):
+
+    C977  MOV DPTR,#08D3h ; MOVX A,@DPTR      credits the session has out
+    ...
+    C989  JC C9A5                             (less than 3Ch in hand: straight to the grant)
+    C98D  MOV A,7Eh ; ADD A,#69h ; MOV R1,A ; MOV A,@R1
+    C993  JNB ACC.0,C9A3
+    C996  MOV DPTR,#1402h ; MOVX A,@DPTR      the port settings
+    C99C  ANL A,#18h ; JZ C9A3                transmit rate limit: none?
+    C9A0  POP ACC ; RET
+    C9A3  POP ACC
+    C9A5  CLR C ; MOV A,#C8h ; SUBB A,R3
+    C9A9  MOVX @DPTR,A                        200 - what is in the buffer, to ... DPTR
+
+At C9A9 DPTR is 08D3h on every path but the one through C996, where it is 1402h. *inferred*:
+the store is meant for 08D3h, and with no transmit rate limit and bit 0 of 69h + session
+set it goes to the settings. It goes on doing so until the number stored happens to have
+bit 3 or 4 set, which reads as a rate limit and takes the return at C9A0: every value seen
+left behind has one of them. What sets bit 0 of 69h + session was not found; the session was
+not the one on the screen each time. Not tried on the real VT520, which has the same code.
+
+The core redirects that one store to 08D3h (`vt525_mend()`, V2.1 only), and xvt525 asks for
+it unless given `-A`. *seen*: three runs of the above with it, the byte stayed 04h; two with
+`-A`, it was written over both times.
+
+The settings byte itself: the frontend read the Fkey rate limit from session + 1502h, which
+is a second copy that is cleared when Set-Up is left and filled when it is next entered
+(*seen*: 04h -> 00h on leaving, real copy at + 1402h unchanged). It read as None after any
+visit to Set-Up. `FW_LIMITS` is now 1402h.
+
 ## Display
 
 There is one display memory. A session that is not on screen is only updated in page memory;
