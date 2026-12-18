@@ -6,6 +6,21 @@ C core, and `xvt525`, an X11 frontend that connects the terminal's Comm1 to a ps
 The owner has a physical VT520 (firmware V2.1) used as a black-box reference; nothing has
 been measured on a real VT525.
 
+## This repository and xvt525
+
+This is the research, public at https://github.com/dgl/vt525-research: the notes in
+`re/notes/`, the scripts in `re/scripts/` and the MAME driver patch. `xvt525` (`core/`,
+`frontends/`, `regress/` and `tools/`) has been split into a repository of its own, `xvt525`,
+with its history, and the copy here is to be removed.
+
+- Changes to that code are made in its repository. The copy here is what was left behind
+  and may be out of date; do not take it for the current source.
+- The notes stay here and are the record for both. When work on `xvt525` turns up something
+  about the hardware or firmware, or shows a note to be wrong, update the note here.
+- `xvt525`'s sources and its `AGENTS.md` link to the notes and scripts by URL
+  (`.../vt525-research/blob/main/re/notes/...`). Renaming or moving one breaks those links:
+  change them there as well.
+
 ## Layout
 
 | Path | What |
