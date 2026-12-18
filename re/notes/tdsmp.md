@@ -64,7 +64,7 @@ How it works (3:BF20, 3:C919, both run from the main loop on the 50 Hz tick):
 - Lines that scroll are slower than repaints in place.
 
 Until 2026-12-16 the emulator's tick was three times too slow (see `asic-registers.md`,
-Timer 0) and these figures were 1430 and 700.
+Interrupts) and these figures were 1430 and 700.
 
 Interrupt key: Linux leaves about 4 KB of program output in the pty after ^C, and the
 multiplexer held more. It now reads little ahead (256 bytes a session) and on an interrupt,
@@ -72,7 +72,7 @@ quit or suspend key (when the pty has ISIG set) drops the output from before the
 its last 512 bytes.
 
 Saving: "Save settings" alone does not survive a restart in the emulator; see
-`asic-registers.md`, NVR. Use Session, Save settings for all.
+`firmware.md`, Settings in the EEPROM. Use Session, Save settings for all.
 
 `--utf8` translates for programs that write UTF-8 (the terminal has 8-bit sets only): Latin-1
 characters become their Latin-1 byte, line drawing becomes DEC Special Graphics sent as
