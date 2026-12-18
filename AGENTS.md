@@ -2,19 +2,17 @@
 
 A DEC VT525 terminal emulated at ROM level: the terminal's own firmware runs on a model of
 its hardware. There is a MAME driver (where the hardware was first worked out), a standalone
-C core, and `xvt525`, an X11 frontend that connects the terminal's Comm1 to a pseudo-terminal.
-The owner has a physical VT520 (firmware V2.1) used as a black-box reference; nothing has
-been measured on a real VT525.
+C core. The owner has a physical VT520 (firmware V2.1) used as a black-box
+reference; nothing has been measured on a real VT525.
 
 ## This repository and xvt525
 
 This is the research, public at https://github.com/dgl/vt525-research: the notes in
-`re/notes/`, the scripts in `re/scripts/` and the MAME driver patch. `xvt525` (`core/`,
-`frontends/`, `regress/` and `tools/`) has been split into a repository of its own, `xvt525`,
-with its history, and the copy here is to be removed.
+`re/notes/`, the scripts in `re/scripts/` and the MAME driver patch. `xvt525`
+(formerly `core/`, `frontends/`, `regress/` and `tools/`) has been split into a
+repository of its own, `xvt525`, with its history.
 
-- Changes to that code are made in its repository. The copy here is what was left behind
-  and may be out of date; do not take it for the current source.
+- Changes to that code are made in its repository.
 - The notes stay here and are the record for both. When work on `xvt525` turns up something
   about the hardware or firmware, or shows a note to be wrong, update the note here.
 - `xvt525`'s sources and its `AGENTS.md` link to the notes and scripts by URL
@@ -25,32 +23,11 @@ with its history, and the copy here is to be removed.
 
 | Path | What |
 |---|---|
-| `core/` | Standalone core: `mcs51.c` (8032), `vt525.c` (gate array, UARTs, EEPROM, video), `lk411.c` (keyboard) |
-| `frontends/x11/` | `xvt525`: X11 window, pty, UTF-8 translation, soft-font Unicode, TD/SMP sessions (`mux.c`) |
-| `regress/` | `vtrun` (headless runner), `vtfilter`, and `make check` (boot and filter checks against expected output) |
 | `re/notes/` | Evidence for every hardware and firmware claim. Read these before guessing |
 | `re/scripts/` | Disassembler (`dis51.py ROM BANK START [COUNT]`), dumpers, the fuzzing harness |
-| `tools/ssumux.py` | Python reference for the TD/SMP host side that `mux.c` was ported from |
-| `tools/vtshow.sh` | Steps through display features a screen at a time, to compare with a real terminal; `regress/show.sh` renders the same steps to pictures |
-| `tools/vtaltkeys/` | Defines Alt+key to send ESC and the key's character (needs `xvt525 -S`) |
 | `mame/` | MAME checkout with the vt5xx driver work |
 | `roms/` | Firmware images. User-supplied, gitignored, never commit or upload them |
 | `.scratch/` | Gitignored scratch space. Use it; `/` is nearly full |
-
-## Building and checking
-
-```
-cd frontends/x11 && make            # GNUmakefile on Linux, Makefile (bsd.prog.mk) on OpenBSD
-cd regress && make check ROM=../roms/vt525/23-011ed-00.e23
-```
-
-- Build with no warnings. The code is plain C in OpenBSD KNF, X11 only, minimal
-  dependencies (fontconfig and FreeType only in the pledged font helper).
-- `xvt525` pledges `stdio tty` once everything is open; the font helper `stdio rpath`.
-  Anything new that opens files or sockets must happen before the pledge.
-- Lint the manual with `mandoc -Tlint xvt525.1` on OpenBSD (only the RCS id style note
-  is expected).
-- The man page and `re/notes/` are part of the change. Update them with the code.
 
 ## Testing recipes that worked
 

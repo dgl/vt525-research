@@ -10,11 +10,11 @@ Reverse engineering:
 
 Running VT525:
 * MAME support: [mame-vt525.patch](re/mame-vt525.patch) -- to be upstreamed, but needs more work and a lot of understanding.
-* [XVT525](frontends/x11) (to be split into its own repo), a semi-faithful emulation of a VT525, running on X11 (supports more than the MAME patch)
+* [XVT525](https://github.com/dgl/xvt525) a semi-faithful emulation of a VT525, running on X11 (supports more than the MAME patch)
 
-Tools:
-* [vtaltkeys](tools/vtaltkeys) -- set alt + key to send ESC + key
-* [ssumux.py](tools/ssumux.py) -- SSU multiplexer, tested on a real VT520
+Tools (in xvt525 repo):
+* vtaltkeys -- set alt + key to send ESC + key
+* ssumux.py -- SSU multiplexer, tested on a real VT520
 
 Credits:
 * This VCFef thread: https://forum.vcfed.org/index.php?threads/vt-525-information.1253533/
