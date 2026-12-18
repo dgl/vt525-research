@@ -118,6 +118,14 @@ it was found, usually by changing a setting and comparing memory dumps.
   notes; do not draft those.
 - Mark claims in the notes as *seen*, *inferred* or *guess*, with the address or the
   experiment. When a later test contradicts a note, correct the note.
+- The notes say what is known now. Rewrite the passage a finding changes; do not append a
+  dated section that supersedes an earlier one. A reading that was wrong and is worth
+  remembering goes, with what it looked like, in the table at the end of `emulators.md`.
+- Which note: `hardware.md` the board; `asic-registers.md` the hardware as the firmware
+  sees it (memory, every register, display, ports); `firmware.md` what the firmware does
+  and where it keeps things; `emulators.md` the models and what they assume; `charsets.md`,
+  `tdsmp.md` and `firmware-audit.md` their subjects. How `xvt525` draws the screen is in
+  that repository's `DISPLAY.md`.
 - Say what was and was not tested. Several bugs here survived because a check was run on one
   machine or one mode and reported as general.
 
